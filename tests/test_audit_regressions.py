@@ -1106,7 +1106,7 @@ def test_unhealthy_question_covers_sensitive_and_abuse() -> None:
     abuse = json.dumps(ABUSE_QUESTION, ensure_ascii=False)
     for keyword in ("性的", "暴力", "ヘイト", "位置情報"):
         assert keyword in sensitive
-    for keyword in ("暴言", "侮辱", "脅迫", "排泄物"):
+    for keyword in ("暴言", "侮辱", "脅迫", "排泄物", "冷笑", "見下し", "うお"):
         assert keyword in abuse
 
 
