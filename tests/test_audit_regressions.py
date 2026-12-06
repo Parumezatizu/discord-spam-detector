@@ -1114,8 +1114,8 @@ def test_default_unhealthy_thresholds_are_strict(tmp_path: Path, monkeypatch: py
     for key in ("UNHEALTHY_THRESHOLD", "UNHEALTHY_AUTO_THRESHOLD"):
         monkeypatch.delenv(key, raising=False)
     s = load_settings(env_file=tmp_path / "missing.env")
-    assert s.ban.unhealthy_threshold == pytest.approx(0.20)
-    assert s.ban.unhealthy_auto_threshold == pytest.approx(0.20)
+    assert s.ban.unhealthy_threshold == pytest.approx(0.25)
+    assert s.ban.unhealthy_auto_threshold == pytest.approx(0.25)
 
 
 # --- カテゴリ選択（spam / sensitive / abuse） ---

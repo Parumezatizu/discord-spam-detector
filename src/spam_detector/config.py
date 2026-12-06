@@ -184,8 +184,8 @@ class BanSettings:
     untimeout_command: str = "!untimeout"  # タイムアウト解除コマンド（管理者のみ）
     enforcement: str = "timeout"           # 自動処分: timeout / ban / none
     timeout_minutes: int = 720             # タイムアウト期間（1〜40320分）
-    unhealthy_threshold: float = 0.20      # 不健全表現として検知・保留にする下限
-    unhealthy_auto_threshold: float = 0.20 # 不健全表現を自動処分する下限
+    unhealthy_threshold: float = 0.25      # 不健全表現として検知・保留にする下限
+    unhealthy_auto_threshold: float = 0.25 # 不健全表現を自動処分する下限
 
 
 @dataclass(frozen=True)

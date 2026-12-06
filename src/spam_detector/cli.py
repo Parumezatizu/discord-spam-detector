@@ -101,8 +101,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         categories = os.environ.get("DETECTION_CATEGORIES", "").strip() or current.get("DETECTION_CATEGORIES", "spam,sensitive,abuse")
         enforcement = os.environ.get("ENFORCEMENT", "").strip() or current.get("ENFORCEMENT", "timeout")
         timeout_minutes = os.environ.get("TIMEOUT_MINUTES", "").strip() or current.get("TIMEOUT_MINUTES", "720")
-        unhealthy_threshold = os.environ.get("UNHEALTHY_THRESHOLD", "").strip() or current.get("UNHEALTHY_THRESHOLD", "0.20")
-        unhealthy_auto = os.environ.get("UNHEALTHY_AUTO_THRESHOLD", "").strip() or current.get("UNHEALTHY_AUTO_THRESHOLD", "0.20")
+        unhealthy_threshold = os.environ.get("UNHEALTHY_THRESHOLD", "").strip() or current.get("UNHEALTHY_THRESHOLD", "0.25")
+        unhealthy_auto = os.environ.get("UNHEALTHY_AUTO_THRESHOLD", "").strip() or current.get("UNHEALTHY_AUTO_THRESHOLD", "0.25")
         dry_run = os.environ.get("BAN_DRY_RUN", "").strip() or current.get("BAN_DRY_RUN", "true")
     else:
         print("スパム検知BOT のセットアップを開始します。秘密情報は入力時に表示されません。")
@@ -124,15 +124,15 @@ def cmd_setup(args: argparse.Namespace) -> int:
         if args.advanced:
             enforcement = _ask("自動処分 (timeout/ban/none)", current.get("ENFORCEMENT", "timeout"))
             timeout_minutes = _ask("タイムアウト分数", current.get("TIMEOUT_MINUTES", "720"))
-            unhealthy_threshold = _ask("不健全として検知する確率", current.get("UNHEALTHY_THRESHOLD", "0.20"))
-            unhealthy_auto = _ask("不健全で自動処分する確率", current.get("UNHEALTHY_AUTO_THRESHOLD", "0.20"))
+            unhealthy_threshold = _ask("不健全として検知する確率", current.get("UNHEALTHY_THRESHOLD", "0.25"))
+            unhealthy_auto = _ask("不健全で自動処分する確率", current.get("UNHEALTHY_AUTO_THRESHOLD", "0.25"))
             dry_run = "true" if _ask("Dry Run のままにする (y/n)", "y").lower().startswith("y") else "false"
         else:
             # 単純セットアップでは安全側の既定値を使う
             enforcement = current.get("ENFORCEMENT", "timeout")
             timeout_minutes = current.get("TIMEOUT_MINUTES", "720")
-            unhealthy_threshold = current.get("UNHEALTHY_THRESHOLD", "0.20")
-            unhealthy_auto = current.get("UNHEALTHY_AUTO_THRESHOLD", "0.20")
+            unhealthy_threshold = current.get("UNHEALTHY_THRESHOLD", "0.25")
+            unhealthy_auto = current.get("UNHEALTHY_AUTO_THRESHOLD", "0.25")
             dry_run = current.get("BAN_DRY_RUN", "true")
 
     if not token:
@@ -155,11 +155,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
     try:
         unhealthy_threshold = str(max(0.0, min(1.0, float(unhealthy_threshold))))
     except ValueError:
-        unhealthy_threshold = "0.20"
+        unhealthy_threshold = "0.25"
     try:
         unhealthy_auto = str(max(0.0, min(1.0, float(unhealthy_auto))))
     except ValueError:
-        unhealthy_auto = "0.20"
+        unhealthy_auto = "0.25"
     from .config import VALID_DETECTION_CATEGORIES
 
     cat_parts = [c.strip().lower() for c in str(categories).split(",") if c.strip()]

@@ -150,7 +150,7 @@ Go を使う場合は、Console 側で **Extra Usage を無効**にしてくだ�
   1. 判定バックエンドが **Jev Free / Jev Go**（ローカル単独は不可）
   2. 次のいずれか:
      - スパム判定: `p_malicious >= max(検知閾値, BAN_P_THRESHOLD)`（既定0.90）かつ文脈確認済み
-     - 不健全判定: `p_unhealthy >= UNHEALTHY_AUTO_THRESHOLD`（既定0.20）
+     - 不健全判定: `p_unhealthy >= UNHEALTHY_AUTO_THRESHOLD`（既定0.25）
   3. `BAN_DRY_RUN=false`
 - ローカルモデルが高確率を出しても、自動処分せず管理者確認（pending_review）へ回す
 - 曖昧な判定は管理者確認（pending_review）へ回す
@@ -165,8 +165,8 @@ Jev へのリクエストに、スパム4分類とは別の「不健全」質問
 
 - 対象: 性的に露骨な表現、性器・性行為の卑語、侮辱的な暴言、冷笑・見下し・煽り、ヘイトスピーチ、未成年者に不適切な内容
 - 医学・教育・注意喚起のための客観的な言及は、文脈上必要な範囲なら除外する指示にしています
-- `UNHEALTHY_THRESHOLD`（既定0.20）以上: 検知して管理者確認（PENDING）
-- `UNHEALTHY_AUTO_THRESHOLD`（既定0.20）以上: 自動処分の候補（Dry Run 中は通知のみ）
+- `UNHEALTHY_THRESHOLD`（既定0.25）以上: 検知して管理者確認（PENDING）
+- `UNHEALTHY_AUTO_THRESHOLD`（既定0.25）以上: 自動処分の候補（Dry Run 中は通知のみ）
 - 既定では「検知した不健全はすべて自動処分候補」に寄せています。実際に止めるには `BAN_DRY_RUN=false` が必要です
 - ローカルモデルは不健全判定を行いません。Jev の判定だけを使います
 - 完全な判定ではありません。暴言の見逃し・文脈依存の誤検知は残るため、Dry Run と管理者確認を併用してください
