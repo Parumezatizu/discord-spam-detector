@@ -1,0 +1,18 @@
+[Unit]
+Description=Discord Spam Detector Bot (new-member monitoring)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=discordbot
+WorkingDirectory=/opt/discord-spam-detector
+EnvironmentFile=/opt/discord-spam-detector/.env
+ExecStart=/opt/discord-spam-detector/.venv/bin/python -m spam_detector.cli run
+Restart=on-failure
+RestartSec=10
+MemoryMax=3G
+CPUQuota=200%
+
+[Install]
+WantedBy=multi-user.target

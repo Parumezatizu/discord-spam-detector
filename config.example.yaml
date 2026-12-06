@@ -1,0 +1,46 @@
+# config.example.yaml — 実運用設定の雛形
+# cp config.example.yaml config.yaml && 必要に応じて編集
+# 秘密情報はここに書かないこと（.env を使用）
+
+jev:
+  model: jev-1.13-free
+  threshold: 0.60
+  conversation_threshold: 0.50
+  max_concurrency: 3
+  rate_limit_per_min: 30
+
+go:
+  enabled: false        # OpenCode Go（Jev 1.14）セカンダリバックエンド
+  model: jev-1.14
+  budget_usd: 0.0       # BOT専用消費上限（USD）。0 = 使わない
+
+local:
+  enabled: true         # ローカル推論（Laya multilingual）
+  model_id: convaiinnovations/laya-multilingual
+  threshold: 0.50
+  max_threads: 4
+
+rules:
+  repeat_window_seconds: 120
+  repeat_count: 4
+  duplicate_window_seconds: 300
+  duplicate_count: 3
+  mention_limit: 5
+  mention_ratio_limit: 0.5
+
+watch:
+  watch_messages: 100           # 参加後に監視するメッセージ数
+  graduation_normal_count: 100  # この数の正常判定で監視除外
+  exclude_bot_messages: true
+  track_rejoins: true
+
+ban:
+  dry_run: true                 # 既定: 自動BANしない（通知のみ）
+  ban_p_threshold: 0.90
+  require_context_confirmation: true
+  unban_command: "!unban"
+
+alert:
+  log_path: data/detections.jsonl
+  include_excerpt: true
+  excerpt_chars: 120

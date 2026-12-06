@@ -1,0 +1,49 @@
+# --- 秘密情報・環境依存ファイル（最優先で除外） ---
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+auth.json
+credentials*
+secrets*
+
+# --- 実行時に生成されるファイル ---
+logs/
+*.log
+reports/
+data/detections.jsonl
+data/*.db
+data/*.db-*
+
+# --- モデル重み・キャッシュ（Gitに含めない） ---
+models/
+*.safetensors
+*.onnx
+*.gguf
+.cache/
+hf_cache/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- エディタ・OS ---
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# --- 実運用設定（雛形は config.example.yaml のみ管理） ---
+config.yaml

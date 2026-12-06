@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "discord-spam-detector"
+version = "0.1.0"
+description = "Discord spam detection bot using Jev 1.13 Free (SystemOne API)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+dependencies = [
+    "discord.py>=2.3",
+    "aiohttp>=3.9",
+    "PyYAML>=6.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+spam-detector = "spam_detector.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
