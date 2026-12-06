@@ -2,15 +2,24 @@
 
 OpenCode の判断特化モデル **Jev 1.13 Free**（SystemOne API）と、ローカル推論モデル **Laya multilingual** を組み合わせた、Discord 新規参加者向けの荒らし・スパム・詐欺・フィッシング検知 BOT です。
 
+> **重要（2026-12 時点）**: Jev 1.13 Free は期間限定提供です。公式ドキュメントは
+> 「無料枠の対話モデルは OpenCode 内からのみ利用可能で、他のクライアントは API キーが
+> あっても HTTP 403 になる」としています。判断モデル（Jev）は現時点では直接呼び出せますが、
+> 無保証です。本 BOT は 403 をブラウザ偽装 UA で回避しません。長期的な運用では
+> OpenCode Go（有料）またはローカルバックエンドを併用してください。
+
 ## 特徴
 
 - **新規参加者特化**: サーバーへの新規参加者の最初の100メッセージのみを監視（設定で変更可能）。導入前の既存メンバーは監視対象外
 - **再起動後も監視維持**: SQLite に状態を永続化。BOT 再起動後も監視カウントや graduation 状態を保持
 - **退出・再参加対策**: 再参加を検出し、監視カウントをリセットして再監視（回避対策）
-- **3段バックエンド**: Jev Free（無料）→ OpenCode Go（Jev 1.14、設定時・予算内のみ）→ ローカル Laya（無料・オフライン）
-- **Circuit Breaker**: 連続失敗でバックエンドを一時的に隔離し、自動復帰
-- **自動 BAN は Dry Run が既定**: 初期状態では検知と通知のみ。誤BAN防止のため複数回の確認と管理者レビューを挟む
-- **プライバシー重視**: 外部 API にはメッセージ本文（サニタイズ済み）のみ送信。ユーザーID・サーバーIDはハッシュ化してローカル保存
+- **3段バックエンド**: Jev Free（無料・期間限定）→ OpenCode Go（Jev 1.14、設定時・予算内のみ）→ ローカル Laya（無料・オフライン）
+- **Circuit Breaker**: 連続失敗でバックエンドを一時的に隔離し、半開きでは1回だけ試行して自動復帰
+- **自動処分は Dry Run が既定**: 初期状態では検知と通知のみ。処分方法は **タイムアウト（既定）** または BAN を選べる
+- **タイムアウト方式**: Discord の投稿禁止（既定60分）を使う。BAN より影響を小さくでき、誤検知時の復旧も容易
+- **自動処分は Jev の高確率判定と会話文脈の確認が揃った場合だけ**。ローカル単独では処分しない
+- **チャンネル別の警告先**: `ALERT_CHANNEL_MAP` で監視チャンネルIDごとに警告チャンネルIDを指定可能
+- **プライバシー重視**: 外部 API にはメッセージ本文（サニタイズ済み）のみ送信。ユーザーID・サーバーIDはインストール固有のソルトでハッシュ化してローカル保存
 
 ## クイックスタート
 
@@ -19,6 +28,9 @@ OpenCode の判断特化モデル **Jev 1.13 Free**（SystemOne API）と、ロ�
 - Python 3.11 以上
 - Discord BOT トークン（[Developer Portal](https://discord.com/developers/applications)）
   - Intents: **Message Content** / **Server Members** を有効化
+  - BOT 権限: メッセージ閲覧、メンバー閲覧、チャンネル送信（通知用）
+    - タイムアウト処分を使う場合: **Moderate Members**
+    - BAN 処分を使う場合: **Ban Members**
 - OpenCode Console APIキー（[opencode.ai/console](https://opencode.ai/console)）
   - `jev-1.13-free` が有効化されていること（Console > Models > Decisions）
 
@@ -29,12 +41,16 @@ git clone <repository-url>
 cd discord-spam-detector
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e .
+pip install -e ".[dev]"
 
-# 秘密情報は .env に記入（Git管理外）
-cp .env.example .env
-chmod 600 .env
-# .env を編集して DISCORD_TOKEN と OPENCODE_API_KEY を設定
+# 対話セットアップ（.env を自動作成・権限600。秘密情報は入力時に非表示）
+python -m spam_detector.cli setup
+
+# より細かく設定する場合（処分方法・タイムアウト分数・Dry Run など）
+python -m spam_detector.cli setup --advanced
+
+# 既存の .env を手で編集する場合
+# cp .env.example .env && chmod 600 .env
 ```
 
 ### 3. 起動
@@ -49,17 +65,17 @@ python -m spam_detector.cli run
 
 ### 4. ローカルバックエンド（オプション）
 
-Jev が利用できない環境でも動作するよう、ローカル推論（Laya multilingual）を同梱しています。
+Jev が利用できない環境でも動作するよう、ローカル推論（Laya multilingual）を利用できます。
 
 ```bash
-# 追加依存のインストール（約1.3GBのモデルを自動ダウンロード）
-pip install laya torch --index-url https://download.pytorch.org/whl/cpu
+# 追加依存のインストール（torch は CPU 版を推奨）
+pip install -e ".[local]" --extra-index-url https://download.pytorch.org/whl/cpu
 
 # 初回起動時にモデルが自動取得される（~/.cache/huggingface/）
 python -m spam_detector.cli run
 ```
 
-CPU 専用環境でも動作します（GPU 不要）。必要スペックは [docs/specs.md](docs/specs.md) を参照してください。
+`laya` が未インストールの場合、`local.enabled=true` でもバックエンド登録時に自動で除外されます（警告ログのみ）。CPU 専用環境でも動作します（GPU 不要）。必要スペックは [docs/specs.md](docs/specs.md) を参照してください。
 
 ## 運用モード
 
@@ -69,32 +85,50 @@ CPU 専用環境でも動作します（GPU 不要）。必要スペックは [d
 |---|---|
 | `local.enabled=true, go.enabled=false` | **Local Only**: Jev を使わずローカルのみ（完全オフライン運用） |
 | `go.enabled=false` | **Jev Only**（Free のみ）: Go を使わない |
-| 既定 | **Auto**: Jev Free → Go（予算内）→ Local の優先順で自動選択 |
+| 既定 | **Auto**: Jev Free → Go（予算・利用枠内）→ Local の優先順で自動選択 |
 
 Circuit Breaker により、あるバックエンドが障害でも BOT は停止せず、次のバックエンドへ自動フォールバックします。全バックエンドが障害の場合は判定を保留（PENDING）し、管理者に通知します。無条件で正常扱いすることはありません。
+
+Go を使う場合は、Console 側で **Extra Usage を無効**にしてください。BOT の `GO_BUDGET_USD` は BOT 自身の消費上限であり、アカウント全体の追加課金を防ぐものではありません。
 
 ## 監視仕様
 
 - 新規参加者の最初の `WATCH_MESSAGES`（既定100）メッセージを監視
 - `GRADUATION_NORMAL_COUNT`（既定100）件の正常判定で監視除外（graduation）
 - 退出・再参加は `rejoin_count` を加算し、カウントをリセット（回避対策）
+- `WATCH_CHANNEL_IDS` / `EXCLUDE_ROLE_IDS` / `WATCH_GUILD_IDS` で監視対象を限定可能（空 = 全対象）
 - 監視状態は `data/state.db`（SQLite）に永続化。再起動後も維持
+- メッセージ編集後の本文も再判定（編集による回避対策）
+- 同時処理数は `MAX_INFLIGHT`（既定64）で上限を設け、超過分はログに記録してスキップ
 
-## BAN 仕様
+## 自動処分（タイムアウト / BAN）
 
-- **Dry Run が既定**（`BAN_DRY_RUN=true`）: 自動 BAN せず、管理者チャンネルへ通知のみ
-- 自動 BAN を有効にするには、実測による精度検証後に `BAN_DRY_RUN=false` を設定
-- BAN には確率閾値（`BAN_P_THRESHOLD`、既定0.90）と文脈確認の両方が必要
+- **Dry Run が既定**（`BAN_DRY_RUN=true`）: 自動処分せず、警告チャンネルへ通知のみ
+- 処分方法は `ENFORCEMENT` で選択:
+  - `timeout`（既定）: Discord のタイムアウト。`TIMEOUT_MINUTES`（既定60分、最大28日）
+  - `ban`: Discord の BAN
+  - `none`: 通知のみ
+- 自動処分の条件（すべて満たす場合のみ）:
+  1. 判定バックエンドが **Jev Free / Jev Go**（ローカル単独は不可）
+  2. `p_malicious >= max(検知閾値, BAN_P_THRESHOLD)`（既定0.90）
+  3. 文脈確認済み: チャンネル直近の会話を Jev で判定し、荒らし・詐欺・フィッシングと確認
+  4. `BAN_DRY_RUN=false`
+- ローカルモデルが高確率を出しても、自動処分せず管理者確認（pending_review）へ回す
 - 曖昧な判定は管理者確認（pending_review）へ回す
-- 誤 BAN 時は `!unban <ユーザーID>`（管理者権限必要）で解除し、監視を再開
+- 処分に失敗した場合は状態を確定せず、管理者確認へ回す
+- 誤 BAN 時は `!unban <ユーザーID>`（`Ban Members` または `Administrator`）
+- タイムアウト解除は `!untimeout <ユーザーID>`（`Moderate Members` または `Administrator`）
+- 自動処分を有効にする場合は、必ず Dry Run で十分な期間運用し、実データで精度を確認してください
 
 ## セキュリティ
 
 - 秘密情報は `.env` のみ（`.gitignore` で除外済み、権限600推奨）
 - `.env.example` は秘密情報を含まない（Git管理対象）
 - ログ・通知・例外出力にトークンや生IDを出さない
-- 外部 API 送信内容はサニタイズ済みメッセージ本文のみ（メール・電話・メンションはマスク）
+- 外部 API 送信内容はサニタイズ済みメッセージ本文のみ（メール・電話・メンション・カード番号をマスク、ゼロ幅文字を除去）
 - 検知ログは `data/detections.jsonl`（Git管理外）
+- 警告先は `ALERT_CHANNEL_ID`（全体）と `ALERT_CHANNEL_MAP`（監視チャンネルID:警告チャンネルID）で指定
+- 保存IDのハッシュソルトは `data/.hash_salt` に初回生成（Git管理外・権限600）。`HASH_SALT` で固定可能
 
 詳細は [docs/security.md](docs/security.md) を参照してください。
 
@@ -104,14 +138,19 @@ Circuit Breaker により、あるバックエンドが障害でも BOT は停�
 # ユニットテスト（ダミー認証情報・架空データのみ）
 python -m pytest tests/ -q
 
-# 実APIテスト（OPENCODE_API_KEY が必要）
-python -m pytest tests/test_backends_real.py tests/test_conversation_real.py -q -s
+# 実APIテスト（無料枠を消費するため明示指定時のみ。.env からキーを読み込む）
+RUN_REAL_API_TESTS=1 python -m pytest tests/test_backends_real.py tests/test_conversation_real.py -q -s
 
-# 評価スクリプト（精度・レイテンシ・スループットの実測）
-python -m spam_detector.cli evaluate --data tests/data/messages.jsonl
+# 評価スクリプト（外部APIを消費する）
+python -m spam_detector.cli evaluate --backend jev --split test
+
+# ローカル評価（外部APIを消費しない）
+python -m spam_detector.cli evaluate --backend local --split test
 ```
 
-実測結果は [docs/evaluation.md](docs/evaluation.md) にまとめてあります。
+CI（`.github/workflows/ci.yml`）は Python 3.11/3.12 の単体テスト、ruff の未定義名チェック、gitleaks によるシークレットスキャンを実行します。
+
+実測結果は [docs/evaluation.md](docs/evaluation.md) にまとめてあります。評価データは41件（単発36件 + 会話5件）の合成データで、`tune` / `test` に層化分割しています。件数が少ないため、結果は参考値として扱ってください。
 
 ## ドキュメント
 
@@ -123,6 +162,7 @@ python -m spam_detector.cli evaluate --data tests/data/messages.jsonl
 ## ライセンス
 
 MIT（[LICENSE](LICENSE) 参照）。ローカルモデル Laya multilingual は Apache-2.0 です。
+Jev / SystemOne API の利用条件は OpenCode の規約に従ってください。
 
 ## 謝辞
 

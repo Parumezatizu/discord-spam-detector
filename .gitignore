@@ -15,6 +15,10 @@ reports/
 data/detections.jsonl
 data/*.db
 data/*.db-*
+data/.hash_salt
+data/*.salt
+.hash_salt
+*.salt
 
 # --- モデル重み・キャッシュ（Gitに含めない） ---
 models/

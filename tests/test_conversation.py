@@ -9,10 +9,9 @@ import asyncio
 import time
 from pathlib import Path
 
-import pytest
 
 from spam_detector.config import AlertSettings, JevSettings, RuleSettings, Settings, WatchSettings
-from spam_detector.conversation import ChannelBuffer, ConversationAnalyzer, MessageRecord, build_context_state
+from spam_detector.conversation import ConversationAnalyzer, MessageRecord, build_context_state
 from spam_detector.conversation_judge import CONVERSATION_QUESTION, MALICIOUS_CONVERSATION_CATEGORIES
 from spam_detector.detector import SpamDetector
 from spam_detector.jev import JevClient, JevResult
@@ -96,7 +95,6 @@ class MockConvJev(JevClient):
         self.calls: list[tuple[str, str | None]] = []
 
     async def classify(self, state: str, *, question=None) -> JevResult:  # noqa: D401
-        qtype = (question or {}).get("type")
         self.calls.append((state[:30], "conv" if question is CONVERSATION_QUESTION else "single"))
         if question is CONVERSATION_QUESTION:
             return JevResult(
@@ -122,7 +120,6 @@ def test_detector_uses_conversation_judgment() -> None:
     """短消息バーストで会話判定が呼ばれ、harassment_flood として検知される。"""
     mock = MockConvJev()
     det = SpamDetector(_settings(), mock)
-    t0 = time.monotonic()
 
     async def _run():
         results = []

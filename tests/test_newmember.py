@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from spam_detector.backends import BackendDecision, BackendKind, BackendRouter, CircuitBreaker
-from spam_detector.config import BanSettings, GoSettings, LocalSettings, Settings, WatchSettings
+from spam_detector.config import BanSettings, LocalSettings, Settings, WatchSettings
 from spam_detector.newmember import NewMemberMonitor
 from spam_detector.policy import Action, NewMemberPolicy
 from spam_detector.store import StateStore, hash_id
@@ -121,7 +121,7 @@ def test_policy_high_prob_dry_run_notifies(store: StateStore) -> None:
 
 
 def test_policy_high_prob_bans_when_enabled(store: StateStore) -> None:
-    pol = NewMemberPolicy(store, dry_run=False)
+    pol = NewMemberPolicy(store, dry_run=False, enforcement="ban")
     d = pol.decide(user_hash="u", guild_hash="g", decision=_decision(0.95), member_state=None, context_confirmed=True)
     assert d.action == Action.BAN
 

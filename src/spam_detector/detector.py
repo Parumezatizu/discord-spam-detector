@@ -8,7 +8,7 @@
 1. ルールベース検知（連投・重複・大量メンション）→ ヒットがあれば即検知（Jev 不要、API消費0）
 2. ルール未ヒットの場合のみ Jev の単発意味判定を実行
 3. p_malicious >= threshold で検知
-4. 会話レベル信号（短消息の連続・笑い連投・類似文バースト等）が立ったら、
+4. 会話レベル信号（短メッセージの連続・笑い連投・類似文バースト等）が立ったら、
    チャンネル直近の文脈を Jev の会話質問に渡して一括判定（cooldown 付き）
 5. Jev 障害時は判定をスキップ（有料フォールバック禁止）。ルール結果のみ返す
 
@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -27,9 +26,10 @@ from .config import Settings
 from .context import ContextStore
 from .conversation import ChannelBuffer, ConversationAnalyzer, MessageRecord, build_context_state
 from .conversation_judge import CONVERSATION_QUESTION, MALICIOUS_CONVERSATION_CATEGORIES
-from .jev import CATEGORY_NORMAL, JevClient, JevResult
+from .jev import JevClient
 from .rules import RulesEngine, content_hash
 from .sanitize import excerpt_for_log, sanitize_for_api
+from .store import hash_id
 
 
 @dataclass
@@ -47,8 +47,8 @@ class Detection:
 
 
 def user_key(user_id: int) -> str:
-    """表示用的な生IDを保存しないため、ハッシュ化して扱う。"""
-    return hashlib.sha256(f"discord-user:{user_id}".encode()).hexdigest()[:16]
+    """表示用の生IDを保存しないため、ストアと同じソルト付きハッシュで扱う。"""
+    return hash_id(user_id)
 
 
 class SpamDetector:
@@ -178,7 +178,7 @@ class SpamDetector:
         )
         context_notes = [
             f"直近60秒の投稿数: {signals.messages_per_min}",
-            f"短消息連続: {signals.short_msg_run}",
+            f"短メッセージ連続: {signals.short_msg_run}",
             f"笑い終端投稿: {signals.laughing_count}件（比率{signals.laughing_ratio}）",
             f"類似文連続: {signals.similarity_run}",
         ]

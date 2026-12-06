@@ -14,7 +14,7 @@ from spam_detector.config import RuleSettings, Settings, JevSettings, WatchSetti
 from spam_detector.context import ContextStore
 from spam_detector.detector import SpamDetector, user_key
 from spam_detector.jev import JevClient, JevResult, RateLimiter
-from spam_detector.rules import RulesEngine, content_hash, normalize
+from spam_detector.rules import RulesEngine, content_hash
 from spam_detector.sanitize import excerpt_for_log, sanitize_for_api
 
 

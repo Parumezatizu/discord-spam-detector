@@ -1,9 +1,9 @@
 """複数メッセージをまとめて見る会話レベル検知。
 
 単発では正常でも、一系列を見ないとスパムと分からないパターンへの対策:
-- flood（短消息の連投で画面を埋める）
+- flood（短メッセージの連投で画面を埋める）
 - similarity_burst（同一ユーザーの類似文の連続投稿）
-- laughing_burst（「笑笑」系で終わる消息の大量投稿＝XP荒らし・かき消し）
+- laughing_burst（「笑笑」系で終わるメッセージの大量投稿＝XP荒らし・かき消し）
 - link_burst（短時間にURLを複数投稿）
 - coordinated（複数人による同種内容の短時間投稿）
 - gradual_scam（通常会話から宣伝・詐欺への移行）
@@ -22,9 +22,9 @@ from __future__ import annotations
 import re
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from .rules import content_hash, normalize
+from .rules import normalize
 
 _LAUGH_RE = re.compile(r"(?:笑{1,}|w{2,}|lol+|lmao|rofl)\s*$", re.IGNORECASE)
 _URL_RE = re.compile(r"https?://\S+")
@@ -38,13 +38,13 @@ class MessageRecord:
     chash: str         # 正規化ハッシュ
 
 
-_SHORT_MSG_CHARS = 8  # これ未満の消息を「短消息」とみなす
+_SHORT_MSG_CHARS = 8  # これ未満のメッセージを「短メッセージ」とみなす
 
 
 @dataclass
 class ConversationSignals:
     messages_per_min: int = 0        # 直近60秒の当該ユーザー投稿数
-    short_msg_run: int = 0           # 同一ユーザーの短消息連続数
+    short_msg_run: int = 0           # 同一ユーザーの短メッセージ連続数
     laughing_count: int = 0          # 直近10分の「笑い」終端投稿数
     laughing_ratio: float = 0.0
     similarity_run: int = 0          # 同一ユーザーの類似文連続数（最長）
@@ -130,7 +130,7 @@ class ConversationAnalyzer:
         # 類似文の連続（直近最大 similarity_run+3 件と比較）
         similarity_run = self._similarity_run(dq, now)
 
-        # 短消息の連続（「よちよち」「まってるお」型の断片を連投する行為）
+        # 短メッセージの連続（「よちよち」「まってるお」型の断片を連投する行為）
         short_msg_run = 0
         for _, t in list(dq)[-8:]:
             if len(t.strip()) <= _SHORT_MSG_CHARS:
@@ -142,6 +142,19 @@ class ConversationAnalyzer:
         distinct = sum(1 for uk, ts in self._recent_users.items() if now - ts <= self.window_seconds)
         self._recent_users[user_key] = now
         distinct = max(distinct, 1)
+
+        # 長期間使われていないユーザーを捨ててメモリ肥大を防ぐ
+        if len(self._user_msgs) > 5000:
+            cutoff = now - self.window_seconds
+            for key in list(self._user_msgs.keys()):
+                dq = self._user_msgs[key]
+                if not dq or now - dq[-1][0] > cutoff:
+                    self._user_msgs.pop(key, None)
+        if len(self._recent_users) > 5000:
+            cutoff = now - self.window_seconds
+            for key in list(self._recent_users.keys()):
+                if now - self._recent_users[key] > cutoff:
+                    self._recent_users.pop(key, None)
 
         trigger = (
             messages_per_min >= self.burst_messages_per_minute

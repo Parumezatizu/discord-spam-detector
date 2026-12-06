@@ -1,6 +1,7 @@
 # config.example.yaml — 実運用設定の雛形
 # cp config.example.yaml config.yaml && 必要に応じて編集
 # 秘密情報はここに書かないこと（.env を使用）
+# 優先順位: 環境変数 > このファイル > 既定値
 
 jev:
   model: jev-1.13-free
@@ -8,14 +9,20 @@ jev:
   conversation_threshold: 0.50
   max_concurrency: 3
   rate_limit_per_min: 30
+  timeout_seconds: 20
+  user_agent: discord-spam-detector/0.1
+  endpoint: https://opencode.ai/inference/systemone/v1/systemone
+  go_endpoint: https://opencode.ai/inference/go/systemone/v1/systemone
 
 go:
   enabled: false        # OpenCode Go（Jev 1.14）セカンダリバックエンド
   model: jev-1.14
   budget_usd: 0.0       # BOT専用消費上限（USD）。0 = 使わない
+  usage_endpoint: https://opencode.ai/inference/go/v1/usage
+  input_cost_per_million_usd: 0.042
 
 local:
-  enabled: true         # ローカル推論（Laya multilingual）
+  enabled: true         # ローカル推論（Laya multilingual）。laya 未導入なら自動で無効化
   model_id: convaiinnovations/laya-multilingual
   threshold: 0.50
   max_threads: 4
@@ -33,14 +40,32 @@ watch:
   graduation_normal_count: 100  # この数の正常判定で監視除外
   exclude_bot_messages: true
   track_rejoins: true
+  channel_ids: []               # 空 = 全チャンネル
+  exclude_role_ids: []          # 空 = 除外なし
+  guild_ids: []                 # 空 = 全ギルド
 
 ban:
-  dry_run: true                 # 既定: 自動BANしない（通知のみ）
-  ban_p_threshold: 0.90
-  require_context_confirmation: true
+  dry_run: true                 # 既定: 自動処分しない（通知のみ）
+  enforcement: timeout           # timeout / ban / none
+  timeout_minutes: 60            # タイムアウト期間（1〜40320分）
+  ban_p_threshold: 0.90         # 自動処分に必要な確率
+  review_p_threshold: 0.50      # これ以上は管理者確認
+  require_context_confirmation: true  # 文脈確認なしでは自動処分しない
   unban_command: "!unban"
+  untimeout_command: "!untimeout"
 
 alert:
+  channel_id: 0                 # 0 = 未設定（.env の ALERT_CHANNEL_ID を推奨）
+  # 監視チャンネルID -> 警告チャンネルID。未指定は channel_id に送る。
+  # channel_map:
+  #   111111111111111111: 222222222222222222
+  channel_map: {}
   log_path: data/detections.jsonl
   include_excerpt: true
   excerpt_chars: 120
+
+runtime:
+  max_inflight: 64              # 同時処理上限
+  alert_cooldown_seconds: 60    # 同一ユーザーへの通知間隔
+  pending_cooldown_seconds: 600 # 同一ユーザーの保留ログ間隔
+  router_timeout_seconds: 45    # バックエンド全体のタイムアウト

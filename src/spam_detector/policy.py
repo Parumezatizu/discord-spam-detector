@@ -4,13 +4,15 @@
 - 新規参加者の最初の N メッセージのみ監視（既定100、設定で変更可能）。
 - N 件の正常判定が完了したユーザーは監視除外（graduation）。
 - 退出・再参加は rejoin_count を増やし、監視カウントをリセット（回避対策）。
-- 導入前の既存メンバーは監視対象外（BOT 起動時点のメンバーは record_join しない）。
+- 導入前の既存メンバーは監視対象外（参加イベントで登録されたユーザーだけを見る）。
 
-BAN 判定:
-- 明確な悪意（高確率 + 文脈確認）のみ自動 BAN 候補。
+自動処分（BAN / タイムアウト）:
+- 処分は「信頼できるバックエンド（Jev Free / Jev Go）」の高確率判定と、
+  会話文脈の確認（チャンネル直近の会話を Jev で判定）が揃った場合のみ。
+- ローカルモデル（Laya）単独の判定では絶対に自動処分しない。管理者確認へ回す。
+- 処分方法は `enforcement` で選ぶ（timeout 既定 / ban / none）。
 - 曖昧な判定は管理者確認（pending_review）へ。
-- Dry Run モード: 既定で自動 BAN 無効。通知とログのみ。
-- バックエンドごとに閾値を調整（JEV_THRESHOLD / LOCAL_THRESHOLD）。
+- Dry Run モード: 既定で自動処分無効。通知とログのみ。
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 
-from .backends import BackendDecision, BackendKind
+from .backends import BackendDecision
 from .store import MemberState, StateStore
 
 
@@ -28,6 +30,7 @@ class Action(str, Enum):
     NOTIFY = "notify"            # 管理者通知のみ
     PENDING = "pending"          # 管理者確認へ回す
     BAN = "ban"                  # 自動BAN（Dry Run なら通知のみ）
+    TIMEOUT = "timeout"          # 自動タイムアウト（投稿禁止）
 
 
 @dataclass
@@ -40,17 +43,18 @@ class PolicyDecision:
     requires_review: bool = False
 
 
-# バックエンドごとの閾値（実測に基づく。docs/evaluation.md 参照）
+# バックエンドごとの既定閾値（実測に基づく。docs/evaluation.md 参照）
 DEFAULT_THRESHOLDS: dict[str, float] = {
-    "jev_free": 0.60,     # Jev: 悪意側最小0.87 vs 正常側最大0.39 のギャップから
+    "jev_free": 0.60,     # Jev: 悪意側最小0.60 vs 正常側最大0.19（2026-12 再測）
     "jev_go": 0.60,       # Jev 1.14 は同系統の尺度と想定（導入時に再校正すること）
-    "local": 0.50,        # Laya: 2値choice、F1=0.83 @ 0.5
+    "local": 0.50,        # Laya: 2値choice、F1=0.769 @0.5
 }
 
-# BAN に要求する確率（通知・保留より厳しい）
+# 自動処分（BAN / タイムアウト）を許可するバックエンド。ローカルは決して含めない。
+BAN_CAPABLE_BACKENDS: frozenset[str] = frozenset({"jev_free", "jev_go"})
+
+# 後方互換のための既定値。実際の判定には NewMemberPolicy のインスタンス値を使う。
 BAN_P_THRESHOLD = 0.90
-# 保留に回す確率の下限（ここ未満なら NONE）。
-# Laya の正常側分布（平均0.38）と恶意側（平均0.62）の境界よりやや下に設定。
 REVIEW_P_THRESHOLD = 0.50
 
 
@@ -64,22 +68,39 @@ class NewMemberPolicy:
         thresholds: dict[str, float] | None = None,
         dry_run: bool = True,
         require_context_confirmation: bool = True,
+        ban_p_threshold: float = BAN_P_THRESHOLD,
+        review_p_threshold: float = REVIEW_P_THRESHOLD,
+        trusted_backends: frozenset[str] = BAN_CAPABLE_BACKENDS,
+        enforcement: str = "timeout",
+        timeout_minutes: int = 60,
     ) -> None:
         self.store = store
         self.watch_messages = watch_messages
         self.graduation_normal_count = graduation_normal_count
-        self.thresholds = thresholds or DEFAULT_THRESHOLDS
+        self.thresholds = dict(thresholds or DEFAULT_THRESHOLDS)
         self.dry_run = dry_run
         self.require_context_confirmation = require_context_confirmation
+        self.ban_p_threshold = max(0.0, min(1.0, ban_p_threshold))
+        self.review_p_threshold = max(0.0, min(1.0, review_p_threshold))
+        # ローカルを誤って信頼済みにしないための固定ガード
+        self.trusted_backends = frozenset(trusted_backends) & BAN_CAPABLE_BACKENDS
+        self.enforcement = enforcement if enforcement in ("timeout", "ban", "none") else "timeout"
+        self.timeout_minutes = max(1, min(40320, int(timeout_minutes)))
 
     def threshold_for(self, backend_name: str) -> float:
-        return self.thresholds.get(backend_name, 0.6)
+        return self.thresholds.get(backend_name, 0.60)
 
-    def should_watch(self, state: MemberState | None) -> bool:
-        """監視対象か（新規参加且つ graduation 前且つ BAN 済みでない）。"""
+    def is_trusted(self, backend_name: str) -> bool:
+        return backend_name in self.trusted_backends
+
+    def should_watch(self, state: MemberState | None, now: float | None = None) -> bool:
+        """監視対象か（新規参加且つ graduation 前且つ BAN/タイムアウト中でない）。"""
         if state is None:
             return False
         if state.banned or state.graduated:
+            return False
+        now = time.time() if now is None else now
+        if state.timed_out_until is not None and state.timed_out_until > now:
             return False
         return state.messages_seen < self.watch_messages
 
@@ -99,7 +120,8 @@ class NewMemberPolicy:
             for h in rule_hits:
                 evidence.append(f"ルール: {h.get('detail', h.get('rule', ''))}")
 
-        # ルールベースの明確検知（連投・大量メンション等）は確率を問わず通知
+        # ルールベースの明確検知（連投・大量メンション等）は確率を問わず通知。
+        # 自動 BAN はしない（誤検知時の被害が大きいため管理者確認に留める）。
         if rule_hits:
             return PolicyDecision(
                 action=Action.NOTIFY,
@@ -121,7 +143,7 @@ class NewMemberPolicy:
         if p is None:
             return PolicyDecision(action=Action.PENDING, reason="確率不明", requires_review=True, evidence=evidence)
 
-        if p < REVIEW_P_THRESHOLD:
+        if p < self.review_p_threshold:
             # 正常寄り: 監視カウントは record_message 側で進める
             return PolicyDecision(action=Action.NONE, p_malicious=p, backend=decision.backend, evidence=evidence)
 
@@ -129,25 +151,57 @@ class NewMemberPolicy:
             # 曖昧: 管理者確認へ
             return PolicyDecision(
                 action=Action.PENDING,
-                reason=f"曖昧な判定（p={p:.2f} < 閾値{threshold}）",
+                reason=f"曖昧な判定（p={p:.2f} < 閾値{threshold:.2f}）",
                 p_malicious=p, backend=decision.backend, requires_review=True, evidence=evidence,
             )
 
         # 閾値超過: BAN 候補か管理者確認か
-        ban_threshold = max(threshold, BAN_P_THRESHOLD)
-        if p >= ban_threshold and (not self.require_context_confirmation or context_confirmed):
-            if self.dry_run:
+        ban_threshold = max(threshold, self.ban_p_threshold)
+        if p >= ban_threshold:
+            if not self.is_trusted(decision.backend):
+                return PolicyDecision(
+                    action=Action.PENDING,
+                    reason=f"ローカル判定のみのため自動処分不可（p={p:.2f}）",
+                    p_malicious=p, backend=decision.backend, requires_review=True,
+                    evidence=evidence + ["ローカルモデル単独の自動処分は禁止"],
+                )
+            if self.require_context_confirmation and not context_confirmed:
+                return PolicyDecision(
+                    action=Action.PENDING,
+                    reason=f"高確率だが文脈未確認（p={p:.2f}）",
+                    p_malicious=p, backend=decision.backend, requires_review=True,
+                    evidence=evidence + ["文脈確認が必要"],
+                )
+            if self.enforcement == "none":
                 return PolicyDecision(
                     action=Action.NOTIFY,
-                    reason=f"Dry Run: 自動BAN候補（p={p:.2f}）",
+                    reason=f"自動処分は無効（p={p:.2f}）",
+                    p_malicious=p, backend=decision.backend,
+                    evidence=evidence + ["enforcement=none"],
+                )
+            if self.dry_run:
+                label = "タイムアウト" if self.enforcement == "timeout" else "BAN"
+                return PolicyDecision(
+                    action=Action.NOTIFY,
+                    reason=f"Dry Run: 自動{label}候補（p={p:.2f}）",
                     p_malicious=p, backend=decision.backend,
                     evidence=evidence + ["Dry Run モードのため通知のみ"],
                 )
+            if self.enforcement == "ban":
+                return PolicyDecision(
+                    action=Action.BAN,
+                    reason=f"明確な悪意検知（p={p:.2f} >= {ban_threshold:.2f}）→ BAN",
+                    p_malicious=p, backend=decision.backend,
+                    evidence=evidence + ["文脈確認済み"],
+                )
             return PolicyDecision(
-                action=Action.BAN,
-                reason=f"明確な悪意検知（p={p:.2f} >= {ban_threshold}）",
+                action=Action.TIMEOUT,
+                reason=(
+                    f"明確な悪意検知（p={p:.2f} >= {ban_threshold:.2f}）"
+                    f"→ タイムアウト{self.timeout_minutes}分"
+                ),
                 p_malicious=p, backend=decision.backend,
-                evidence=evidence + ["文脈確認済み" if context_confirmed else "文脈未確認"],
+                evidence=evidence + ["文脈確認済み"],
             )
 
         # 閾値超過だが BAN 条件不足 → 管理者確認

@@ -2,6 +2,9 @@
 
 .env / config.yaml のどちらにも秘密情報を置かないこと。
 config.yaml は公開リポジトリに含めない（.gitignore で除外、config.example.yaml を雛形とする）。
+
+設定値の優先順位は「環境変数 > YAML > 既定値」。真偽値は "true"/"false" などの
+文字列も正しく解釈する（YAML でクォートした "false" が True になる事故を防ぐ）。
 """
 
 from __future__ import annotations
@@ -18,6 +21,77 @@ except ImportError:  # pragma: no cover
         return False
 
 
+def _as_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _clamp01(value: float) -> float:
+    return max(0.0, min(1.0, float(value)))
+
+
+def _env(name: str) -> str | None:
+    """空文字の環境変数は「未設定」として扱う（.env の空欄で既定値を壊さない）。"""
+    value = os.environ.get(name)
+    return value if value not in (None, "") else None
+
+
+def _split_ids(raw: str | None) -> tuple[int, ...]:
+    if not raw:
+        return ()
+    out: list[int] = []
+    for part in str(raw).split(","):
+        part = part.strip()
+        if part.isdigit():
+            out.append(int(part))
+    return tuple(out)
+
+
+def _channel_map(value: Any) -> dict[int, int]:
+    """監視チャンネルID -> 警告チャンネルID の対応を読む。
+
+    "123:456,789:456" 形式、YAML の mapping、[[123,456], ...] を受け付ける。
+    """
+    out: dict[int, int] = {}
+    if isinstance(value, dict):
+        items = value.items()
+    elif isinstance(value, str):
+        items = []
+        for pair in value.split(","):
+            if ":" in pair:
+                k, v = pair.split(":", 1)
+                items.append((k, v))
+    elif isinstance(value, (list, tuple)):
+        items = value
+    else:
+        items = []
+    for item in items:
+        try:
+            k, v = item
+            out[int(k)] = int(v)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _ids_from(value: Any) -> tuple[int, ...]:
+    """カンマ区切り文字列・YAML リストのどちらも受け付ける。"""
+    if value is None:
+        return ()
+    if isinstance(value, (list, tuple, set)):
+        out: list[int] = []
+        for part in value:
+            try:
+                out.append(int(part))
+            except (TypeError, ValueError):
+                continue
+        return tuple(out)
+    return _split_ids(str(value))
+
+
 @dataclass(frozen=True)
 class JevSettings:
     model: str = "jev-1.13-free"
@@ -30,8 +104,11 @@ class JevSettings:
     # 実測（docs/evaluation.md）に基づく既定値。
     threshold: float = 0.60
     # 会話レベル判定の閾値。単発より文脈依存で確率が下がる傾向があるため
-    # やや緩く設定する（実測: cv02=0.68, cv03=0.60 で検知、正常会話=0.0）。
+    # やや緩く設定する。
     conversation_threshold: float = 0.50
+    # 公式ドキュメントは「クライアント自身の User-Agent で識別すること」を求めている。
+    # ブラウザ偽装は行わない。
+    user_agent: str = "discord-spam-detector/0.1"
 
 
 @dataclass(frozen=True)
@@ -41,6 +118,8 @@ class GoSettings:
     model: str = "jev-1.14"
     budget_usd: float = 0.0               # BOT 専用消費上限（USD）。0 = 使わない
     usage_endpoint: str = "https://opencode.ai/inference/go/v1/usage"
+    # 公式価格: Jev 1.14 は入力 $0.042 / 1M tokens、出力は無料。
+    input_cost_per_million_usd: float = 0.042
 
 
 @dataclass(frozen=True)
@@ -48,7 +127,7 @@ class LocalSettings:
     """ローカル推論バックエンド（Laya multilingual）設定。"""
     enabled: bool = True                 # 既定で有効（無料・オフライン動作）
     model_id: str = "convaiinnovations/laya-multilingual"
-    threshold: float = 0.50              # 2値choice の閾値（実測 F1=0.83）
+    threshold: float = 0.50              # 2値choice の閾値（実測 F1=0.769 @0.5）
     max_threads: int = 4                 # CPU スレッド上限（既存サービスへの影響最小化）
 
 
@@ -59,7 +138,7 @@ class RuleSettings:
     duplicate_window_seconds: int = 300
     duplicate_count: int = 3       # 別ユーザーによる同一内容の投稿回数
     mention_limit: int = 5         # 1メッセージあたりのメンション上限
-    mention_ratio_limit: float = 0.5  # メンションが本文のこの割合を超えると検知
+    mention_ratio_limit: float = 0.5  # メンション文字が本文に占める割合の上限
 
 
 @dataclass(frozen=True)
@@ -69,6 +148,10 @@ class WatchSettings:
     graduation_normal_count: int = 100      # この数の正常判定で監視除外
     exclude_bot_messages: bool = True
     track_rejoins: bool = True             # 退出・再参加の記録とリセット
+    # 監視対象の限定（空 = 全チャンネル / 全ロール / 全ギルド）
+    channel_ids: tuple[int, ...] = ()
+    exclude_role_ids: tuple[int, ...] = ()
+    guild_ids: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -76,8 +159,12 @@ class BanSettings:
     """自動 BAN の設定。初期状態では無効（Dry Run）。"""
     dry_run: bool = True                   # 既定: 自動BANしない（通知のみ）
     ban_p_threshold: float = 0.90          # この確率以上かつ文脈確認で BAN 候補
-    require_context_confirmation: bool = True  # BAN 前に文脈確認を要求
+    review_p_threshold: float = 0.50       # これ未満は正常、以上は管理者確認
+    require_context_confirmation: bool = True  # 自動処分前に文脈確認を要求
     unban_command: str = "!unban"          # 誤BAN解除コマンド（管理者のみ）
+    untimeout_command: str = "!untimeout"  # タイムアウト解除コマンド（管理者のみ）
+    enforcement: str = "timeout"           # 自動処分: timeout / ban / none
+    timeout_minutes: int = 60              # タイムアウト期間（1〜40320分）
 
 
 @dataclass(frozen=True)
@@ -86,6 +173,17 @@ class AlertSettings:
     log_path: Path = Path("data/detections.jsonl")
     include_excerpt: bool = True           # 検知ログに本文冒頭を含める（既定: 含める）
     excerpt_chars: int = 120
+    # 監視チャンネルID -> 警告チャンネルID。未指定なら channel_id を使う。
+    channel_map: dict[int, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RuntimeSettings:
+    """同時実行・通知の暴走を防ぐ運用パラメータ。"""
+    max_inflight: int = 64                 # 同時に処理するメッセージ数の上限
+    alert_cooldown_seconds: int = 60       # 同一ユーザーへの通知間隔
+    pending_cooldown_seconds: int = 600    # 同一ユーザーの保留ログ間隔
+    router_timeout_seconds: float = 45.0   # バックエンド全体の上限時間
 
 
 @dataclass(frozen=True)
@@ -99,17 +197,7 @@ class Settings:
     watch: WatchSettings = field(default_factory=WatchSettings)
     ban: BanSettings = field(default_factory=BanSettings)
     alert: AlertSettings = field(default_factory=AlertSettings)
-
-
-def _split_ids(raw: str | None) -> tuple[int, ...]:
-    if not raw:
-        return ()
-    out: list[int] = []
-    for part in raw.split(","):
-        part = part.strip()
-        if part.isdigit():
-            out.append(int(part))
-    return tuple(out)
+    runtime: RuntimeSettings = field(default_factory=RuntimeSettings)
 
 
 def load_settings(env_file: str | Path | None = None, yaml_path: str | Path | None = None) -> Settings:
@@ -129,29 +217,37 @@ def load_settings(env_file: str | Path | None = None, yaml_path: str | Path | No
             ydata = loaded
 
     def yget(section: str, key: str, default: Any) -> Any:
-        return (ydata.get(section) or {}).get(key, default)
+        sec = ydata.get(section)
+        if not isinstance(sec, dict):
+            return default
+        value = sec.get(key, default)
+        return default if value is None or value == "" else value
 
     jev = JevSettings(
         model=str(yget("jev", "model", JevSettings.model)),
         endpoint=str(yget("jev", "endpoint", JevSettings.endpoint)),
         go_endpoint=str(yget("jev", "go_endpoint", JevSettings.go_endpoint)),
         timeout_seconds=float(yget("jev", "timeout_seconds", JevSettings.timeout_seconds)),
-        max_concurrency=int(os.environ.get("JEV_MAX_CONCURRENCY", yget("jev", "max_concurrency", JevSettings.max_concurrency))),
-        rate_limit_per_min=int(os.environ.get("JEV_RATE_LIMIT_PER_MIN", yget("jev", "rate_limit_per_min", JevSettings.rate_limit_per_min))),
-        threshold=float(os.environ.get("DETECTION_THRESHOLD", yget("jev", "threshold", JevSettings.threshold))),
-        conversation_threshold=float(os.environ.get("CONVERSATION_THRESHOLD", yget("jev", "conversation_threshold", JevSettings.conversation_threshold))),
+        max_concurrency=int(_env("JEV_MAX_CONCURRENCY") or yget("jev", "max_concurrency", JevSettings.max_concurrency)),
+        rate_limit_per_min=int(_env("JEV_RATE_LIMIT_PER_MIN") or yget("jev", "rate_limit_per_min", JevSettings.rate_limit_per_min)),
+        threshold=_clamp01(float(_env("DETECTION_THRESHOLD") or yget("jev", "threshold", JevSettings.threshold))),
+        conversation_threshold=_clamp01(float(_env("CONVERSATION_THRESHOLD") or yget("jev", "conversation_threshold", JevSettings.conversation_threshold))),
+        user_agent=str(_env("JEV_USER_AGENT") or yget("jev", "user_agent", JevSettings.user_agent)),
     )
     go = GoSettings(
-        enabled=bool(os.environ.get("GO_ENABLED", str(yget("go", "enabled", False))).lower() in ("1", "true", "yes")),
+        enabled=_as_bool(_env("GO_ENABLED"), _as_bool(yget("go", "enabled", GoSettings.enabled))),
         model=str(yget("go", "model", GoSettings.model)),
-        budget_usd=float(os.environ.get("GO_BUDGET_USD", yget("go", "budget_usd", GoSettings.budget_usd))),
+        budget_usd=float(_env("GO_BUDGET_USD") or yget("go", "budget_usd", GoSettings.budget_usd)),
         usage_endpoint=str(yget("go", "usage_endpoint", GoSettings.usage_endpoint)),
+        input_cost_per_million_usd=float(
+            yget("go", "input_cost_per_million_usd", GoSettings.input_cost_per_million_usd)
+        ),
     )
     local = LocalSettings(
-        enabled=bool(yget("local", "enabled", LocalSettings.enabled)),
+        enabled=_as_bool(_env("LOCAL_ENABLED"), _as_bool(yget("local", "enabled", LocalSettings.enabled))),
         model_id=str(yget("local", "model_id", LocalSettings.model_id)),
-        threshold=float(os.environ.get("LOCAL_THRESHOLD", yget("local", "threshold", LocalSettings.threshold))),
-        max_threads=int(os.environ.get("LOCAL_MAX_THREADS", yget("local", "max_threads", LocalSettings.max_threads))),
+        threshold=_clamp01(float(_env("LOCAL_THRESHOLD") or yget("local", "threshold", LocalSettings.threshold))),
+        max_threads=max(1, int(_env("LOCAL_MAX_THREADS") or yget("local", "max_threads", LocalSettings.max_threads))),
     )
     rules = RuleSettings(
         repeat_window_seconds=int(yget("rules", "repeat_window_seconds", RuleSettings.repeat_window_seconds)),
@@ -162,27 +258,61 @@ def load_settings(env_file: str | Path | None = None, yaml_path: str | Path | No
         mention_ratio_limit=float(yget("rules", "mention_ratio_limit", RuleSettings.mention_ratio_limit)),
     )
     watch = WatchSettings(
-        watch_messages=int(os.environ.get("WATCH_MESSAGES", yget("watch", "watch_messages", WatchSettings.watch_messages))),
+        watch_messages=max(1, int(_env("WATCH_MESSAGES") or yget("watch", "watch_messages", WatchSettings.watch_messages))),
         graduation_normal_count=int(yget("watch", "graduation_normal_count", WatchSettings.graduation_normal_count)),
-        exclude_bot_messages=bool(yget("watch", "exclude_bot_messages", True)),
-        track_rejoins=bool(yget("watch", "track_rejoins", True)),
+        exclude_bot_messages=_as_bool(yget("watch", "exclude_bot_messages", True)),
+        track_rejoins=_as_bool(yget("watch", "track_rejoins", True)),
+        channel_ids=_ids_from(_env("WATCH_CHANNEL_IDS") or yget("watch", "channel_ids", "")),
+        exclude_role_ids=_ids_from(_env("EXCLUDE_ROLE_IDS") or yget("watch", "exclude_role_ids", "")),
+        guild_ids=_ids_from(_env("WATCH_GUILD_IDS") or yget("watch", "guild_ids", "")),
     )
+    enforcement = str(
+        _env("ENFORCEMENT") or yget("ban", "enforcement", BanSettings.enforcement)
+    ).strip().lower()
+    if enforcement not in ("timeout", "ban", "none"):
+        enforcement = "timeout"
     ban = BanSettings(
-        dry_run=bool(os.environ.get("BAN_DRY_RUN", str(yget("ban", "dry_run", BanSettings.dry_run))).lower() in ("1", "true", "yes")),
-        ban_p_threshold=float(os.environ.get("BAN_P_THRESHOLD", yget("ban", "ban_p_threshold", BanSettings.ban_p_threshold))),
-        require_context_confirmation=bool(yget("ban", "require_context_confirmation", True)),
+        dry_run=_as_bool(_env("BAN_DRY_RUN"), _as_bool(yget("ban", "dry_run", BanSettings.dry_run))),
+        ban_p_threshold=_clamp01(float(_env("BAN_P_THRESHOLD") or yget("ban", "ban_p_threshold", BanSettings.ban_p_threshold))),
+        review_p_threshold=_clamp01(float(_env("REVIEW_P_THRESHOLD") or yget("ban", "review_p_threshold", BanSettings.review_p_threshold))),
+        require_context_confirmation=_as_bool(
+            yget("ban", "require_context_confirmation", BanSettings.require_context_confirmation)
+        ),
         unban_command=str(yget("ban", "unban_command", BanSettings.unban_command)),
+        untimeout_command=str(yget("ban", "untimeout_command", BanSettings.untimeout_command)),
+        enforcement=enforcement,
+        timeout_minutes=max(
+            1,
+            min(
+                40320,
+                int(_env("TIMEOUT_MINUTES") or yget("ban", "timeout_minutes", BanSettings.timeout_minutes)),
+            ),
+        ),
     )
+    alert_raw = _env("ALERT_CHANNEL_ID") or yget("alert", "channel_id", 0)
+    try:
+        alert_id = int(alert_raw) or None
+    except (TypeError, ValueError):
+        alert_id = None
     alert = AlertSettings(
-        channel_id=int(os.environ.get("ALERT_CHANNEL_ID") or yget("alert", "channel_id", 0)) or None,
+        channel_id=alert_id,
         log_path=Path(str(yget("alert", "log_path", str(AlertSettings.log_path)))),
-        include_excerpt=bool(yget("alert", "include_excerpt", True)),
-        excerpt_chars=int(yget("alert", "excerpt_chars", 120)),
+        include_excerpt=_as_bool(yget("alert", "include_excerpt", True)),
+        excerpt_chars=max(20, int(yget("alert", "excerpt_chars", 120))),
+        channel_map=_channel_map(
+            _env("ALERT_CHANNEL_MAP") or yget("alert", "channel_map", {})
+        ),
+    )
+    runtime = RuntimeSettings(
+        max_inflight=max(1, int(_env("MAX_INFLIGHT") or yget("runtime", "max_inflight", RuntimeSettings.max_inflight))),
+        alert_cooldown_seconds=max(0, int(_env("ALERT_COOLDOWN_SECONDS") or yget("runtime", "alert_cooldown_seconds", RuntimeSettings.alert_cooldown_seconds))),
+        pending_cooldown_seconds=max(0, int(_env("PENDING_COOLDOWN_SECONDS") or yget("runtime", "pending_cooldown_seconds", RuntimeSettings.pending_cooldown_seconds))),
+        router_timeout_seconds=max(1.0, float(_env("ROUTER_TIMEOUT_SECONDS") or yget("runtime", "router_timeout_seconds", RuntimeSettings.router_timeout_seconds))),
     )
 
     return Settings(
-        discord_token=os.environ.get("DISCORD_TOKEN", ""),
-        opencode_api_key=os.environ.get("OPENCODE_API_KEY", ""),
+        discord_token=(_env("DISCORD_TOKEN") or "").strip(),
+        opencode_api_key=(_env("OPENCODE_API_KEY") or "").strip(),
         jev=jev,
         go=go,
         local=local,
@@ -190,4 +320,5 @@ def load_settings(env_file: str | Path | None = None, yaml_path: str | Path | No
         watch=watch,
         ban=ban,
         alert=alert,
+        runtime=runtime,
     )

@@ -17,6 +17,24 @@ import pytest
 from spam_detector.backends import BackendKind, BackendRouter, CircuitBreaker, JevBackend, LocalBackend
 from spam_detector.config import load_settings
 
+
+def _api_key_available() -> bool:
+    if os.environ.get("OPENCODE_API_KEY"):
+        return True
+    try:
+        return bool(load_settings().opencode_api_key)
+    except Exception:
+        return False
+
+
+def _real_tests_enabled() -> bool:
+    """実APIテストは無料枠を消費するため、明示指定時のみ実行する。"""
+    return os.environ.get("RUN_REAL_API_TESTS", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _skip_local() -> bool:
+    return os.environ.get("SKIP_LOCAL_TEST", "").strip().lower() in ("1", "true", "yes", "on")
+
 DATA = Path(__file__).parent / "data" / "messages.jsonl"
 
 
@@ -33,7 +51,7 @@ def _load_single_cases() -> list[dict]:
     return cases
 
 
-@pytest.mark.skipif(not os.environ.get("OPENCODE_API_KEY"), reason="OPENCODE_API_KEY 未設定")
+@pytest.mark.skipif(not (_real_tests_enabled() and _api_key_available()), reason="実APIテストは RUN_REAL_API_TESTS=1 と OPENCODE_API_KEY が必要")
 def test_jev_free_backend_real() -> None:
     """Jev Free バックエンドが実APIで動作し、閾値判定できることを確認。"""
     settings = load_settings()
@@ -61,7 +79,7 @@ def test_jev_free_backend_real() -> None:
     assert ok_count >= len(results) * 0.8, "Jev Free の成功率が基準未満"
 
 
-@pytest.mark.skipif(os.environ.get("SKIP_LOCAL_TEST"), reason="ローカルテストスキップ指定")
+@pytest.mark.skipif(_skip_local(), reason="ローカルテストスキップ指定")
 def test_local_backend_real() -> None:
     """Laya ローカルバックエンドが実モデルで動作し、2値判定できることを確認。"""
     try:

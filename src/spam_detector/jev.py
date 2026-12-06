@@ -1,18 +1,20 @@
 """Jev 1.13 Free（SystemOne API）クライアント。
 
-実測仕様（2026-12 時点、OpenCode Console）:
+公式仕様（2026-12 時点、OpenCode Console）:
 - POST https://opencode.ai/inference/systemone/v1/systemone
 - 認証: Authorization: Bearer <OpenCode Console APIキー>
-- Cloudflare の bot 対策により、User-Agent なし/不自然なものは 403 (error 1010) になる。
-  → Bot 用 UA を先に試し、403 のときだけブラウザ風 UA で再試行する。
 - リクエスト: {"model": "jev-1.13-free", "state": "...", "questions": {...}}
 - レスポンス: {"model": ..., "answers": {"<id>": {"type":"choice","choice":...,
-  "confidence":..., "probabilities":{...}}}, "usage": {"input_tokens":..., "cost": 0, ...}}
-- 無料枠: usage.cost == 0, billing_source == "free" が返る。
+  "confidence":..., "probabilities":{...}}}, "usage": {"cost":..., "opencode": {...}}}
+- 公式ドキュメントは「クライアント自身の User-Agent で識別する」ことを求めている。
+  Cloudflare 403 をブラウザ偽装 UA で回避する処理は行わない（仕様外・再現性なし）。
+- Jev 1.13 Free は期間限定提供。他のクライアントからの無料対話モデル利用は
+  403 になる旨が公式に記載されている（判断モデルは別扱いだが、無保証）。
 
 重要:
-- 有料モデルへのフォールバックは実装しない（障害時は None を返すだけ）。
-- noul 質問は否定疑問文で確率が反転する実測があったため、判定は choice のみを使う。
+- 有料モデルへの自動フォールバックはこのクラスでは行わない。
+- p_normal が欠落したレスポンスを「悪意1.0」と解釈しない（誤BAN防止）。
+  p_normal が無い場合は ok=False を返し、上位が保留に回す。
 """
 
 from __future__ import annotations
@@ -27,10 +29,7 @@ from typing import Any
 
 import aiohttp
 
-BOT_USER_AGENT = "discord-spam-detector/0.1 (open-source; https://github.com/example/discord-spam-detector)"
-BROWSER_USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64) discord-spam-detector/0.1"
-)
+BOT_USER_AGENT = "discord-spam-detector/0.1"
 
 CATEGORY_NORMAL = "normal"
 CATEGORY_SPAM = "spam"
@@ -66,14 +65,16 @@ class JevResult:
     input_tokens: int = 0
     output_tokens: int = 0
     cost: float | None = None            # 無料枠では 0 のはず
+    allowance: float | None = None       # Go: 月次枠に対する消費額（USD）
     error: str | None = None             # ok=False のとき（秘密情報を含まない）
     latency_ms: int = 0
+    retry_after: float | None = None
 
     @property
     def p_malicious(self) -> float | None:
         if self.p_normal is None:
             return None
-        return 1.0 - self.p_normal
+        return max(0.0, min(1.0, 1.0 - self.p_normal))
 
 
 class RateLimiter:
@@ -99,6 +100,15 @@ class RateLimiter:
             await asyncio.sleep(0.5)
 
 
+def _parse_retry_after(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return None
+
+
 class JevClient:
     """SystemOne API への唯一の出口。このクラス外ではモデルを切り替えない。"""
 
@@ -112,34 +122,43 @@ class JevClient:
         max_concurrency: int = 3,
         rate_limit_per_min: int = 30,
         max_retries: int = 2,
+        user_agent: str | None = None,
     ) -> None:
         if not api_key:
             raise ValueError("OPENCODE_API_KEY が未設定です")
         self._api_key = api_key
         self._endpoint = endpoint
         self._model = model
-        self._timeout = aiohttp.ClientTimeout(total=timeout_seconds, connect=10)
+        timeout_seconds = max(1.0, float(timeout_seconds))
+        self._timeout = aiohttp.ClientTimeout(total=timeout_seconds, connect=min(10.0, timeout_seconds))
         self._sem = asyncio.Semaphore(max(1, max_concurrency))
         self._limiter = RateLimiter(rate_limit_per_min)
-        self._max_retries = max_retries
+        self._max_retries = max(0, max_retries)
+        self._user_agent = user_agent or BOT_USER_AGENT
         self._session: aiohttp.ClientSession | None = None
+        self._session_lock = asyncio.Lock()
         # 統計（運用確認用。秘密情報は含めない）
         self.stats = {"requests": 0, "ok": 0, "failed": 0, "rate_limited": 0, "tokens_in": 0, "tokens_out": 0}
 
     async def _get_session(self) -> aiohttp.ClientSession:
-        if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession(timeout=self._timeout)
-        return self._session
+        if self._session is not None and not self._session.closed:
+            return self._session
+        async with self._session_lock:
+            if self._session is None or self._session.closed:
+                self._session = aiohttp.ClientSession(timeout=self._timeout)
+            return self._session
 
     async def close(self) -> None:
-        if self._session and not self._session.closed:
-            await self._session.close()
+        async with self._session_lock:
+            if self._session and not self._session.closed:
+                await self._session.close()
+            self._session = None
 
-    def _headers(self, user_agent: str) -> dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         return {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
-            "User-Agent": user_agent,
+            "User-Agent": self._user_agent,
         }
 
     async def classify(
@@ -164,67 +183,94 @@ class JevClient:
             return await self._post_with_retries(payload)
 
     async def _post_with_retries(self, payload: bytes) -> JevResult:
-        last_error = "unknown"
+        last: JevResult | None = None
         for attempt in range(self._max_retries + 1):
-            if attempt > 0:
-                backoff = min(8.0, (2 ** attempt) * 0.5) + random.uniform(0, 0.3)
-                await asyncio.sleep(backoff)
             result = await self._post_once(payload)
             if result.ok:
                 return result
-            last_error = result.error or "unknown"
-            # 401/403（認証・bot判定）は再試行しても意味がない
-            if last_error.startswith(("http_401", "http_403")):
-                return result
-        return JevResult(ok=False, error=last_error)
+            last = result
+            if attempt >= self._max_retries:
+                break
+            # 認証・権限・リクエスト不正・パース不能は再試行しても意味がない
+            if last.error and last.error.startswith(("http_401", "http_403", "http_400", "parse_error")):
+                break
+            delay = min(8.0, (2 ** attempt) * 0.5) + random.uniform(0, 0.3)
+            if last.error == "http_429" and last.retry_after is not None:
+                delay = max(delay, min(30.0, last.retry_after))
+            await asyncio.sleep(delay)
+        return last or JevResult(ok=False, error="unknown")
 
     async def _post_once(self, payload: bytes) -> JevResult:
         self.stats["requests"] += 1
         session = await self._get_session()
         t0 = time.monotonic()
-        user_agents = [BOT_USER_AGENT, BROWSER_USER_AGENT]
-        last: JevResult | None = None
-
-        for ua in user_agents:
-            try:
-                async with session.post(
-                    self._endpoint, data=payload, headers=self._headers(ua)
-                ) as resp:
-                    text = await resp.text()
-                    if resp.status == 200:
-                        return self._parse(text, int((time.monotonic() - t0) * 1000))
-                    if resp.status in (429, 500, 502, 503, 504):
-                        last = JevResult(ok=False, error=f"http_{resp.status}", latency_ms=int((time.monotonic() - t0) * 1000))
-                        continue  # リトライ対象（外側のループで再試行）
-                    if resp.status == 403 and ua == BOT_USER_AGENT:
-                        continue  # Cloudflare bot 判定 → ブラウザ UA で再試行
-                    return JevResult(ok=False, error=f"http_{resp.status}", latency_ms=int((time.monotonic() - t0) * 1000))
-            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                last = JevResult(ok=False, error=type(exc).__name__, latency_ms=int((time.monotonic() - t0) * 1000))
-                continue
-        return last or JevResult(ok=False, error="unknown")
+        try:
+            async with session.post(
+                self._endpoint, data=payload, headers=self._headers()
+            ) as resp:
+                text = await resp.text()
+                latency = int((time.monotonic() - t0) * 1000)
+                if resp.status == 200:
+                    return self._parse(text, latency)
+                self.stats["failed"] += 1
+                retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
+                return JevResult(
+                    ok=False,
+                    error=f"http_{resp.status}",
+                    latency_ms=latency,
+                    retry_after=retry_after,
+                )
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            self.stats["failed"] += 1
+            return JevResult(ok=False, error=type(exc).__name__, latency_ms=int((time.monotonic() - t0) * 1000))
+        except Exception as exc:  # 不正URL・デコード失敗など。秘密情報は出さない
+            self.stats["failed"] += 1
+            return JevResult(ok=False, error=type(exc).__name__, latency_ms=int((time.monotonic() - t0) * 1000))
 
     def _parse(self, text: str, latency_ms: int) -> JevResult:
         try:
             data = json.loads(text)
             answer = data["answers"]["category"]
-            probs = {str(k): float(v) for k, v in (answer.get("probabilities") or {}).items()}
+            raw_probs = answer.get("probabilities") or {}
+            probs = {str(k): float(v) for k, v in raw_probs.items()}
+            if not probs:
+                raise ValueError("empty_probabilities")
+            if any(not (0.0 <= v <= 1.0) for v in probs.values()):
+                raise ValueError("probability_out_of_range")
+            total = sum(probs.values())
+            if total <= 0.0 or total > 1.05:
+                raise ValueError("probability_sum_invalid")
+            if CATEGORY_NORMAL not in probs:
+                # 正常確率が無いレスポンスを悪意1.0として扱わない。
+                raise ValueError("missing_normal_probability")
             usage = data.get("usage") or {}
-            tokens = (usage.get("opencode") or {}).get("tokens") or {}
+            opencode_usage = usage.get("opencode") or {}
+            tokens = opencode_usage.get("tokens") or {}
+            input_tokens = int(tokens.get("input", usage.get("input_tokens", 0)) or 0)
+            output_tokens = int(tokens.get("output", usage.get("output_tokens", 0)) or 0)
             self.stats["ok"] += 1
-            self.stats["tokens_in"] += int(tokens.get("input", usage.get("input_tokens", 0)) or 0)
-            self.stats["tokens_out"] += int(tokens.get("output", usage.get("output_tokens", 0)) or 0)
+            self.stats["tokens_in"] += input_tokens
+            self.stats["tokens_out"] += output_tokens
+            cost = usage.get("cost")
+            allowance = opencode_usage.get("allowance")
             return JevResult(
                 ok=True,
                 category=str(answer.get("choice")),
-                p_normal=probs.get(CATEGORY_NORMAL),
+                p_normal=probs[CATEGORY_NORMAL],
                 probabilities=probs,
                 confidence=float(answer["confidence"]) if answer.get("confidence") is not None else None,
-                input_tokens=int(tokens.get("input", usage.get("input_tokens", 0)) or 0),
-                output_tokens=int(tokens.get("output", usage.get("output_tokens", 0)) or 0),
-                cost=usage.get("cost"),
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cost=float(cost) if cost is not None else None,
+                allowance=float(allowance) if allowance is not None else None,
                 latency_ms=latency_ms,
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             self.stats["failed"] += 1
-            return JevResult(ok=False, error=f"parse_error:{type(exc).__name__}", latency_ms=latency_ms)
+            # 例外メッセージは自分たちの検証理由かキー名のみ。本文は含めない。
+            reason = str(exc)[:60]
+            return JevResult(
+                ok=False,
+                error=f"parse_error:{type(exc).__name__}:{reason}",
+                latency_ms=latency_ms,
+            )

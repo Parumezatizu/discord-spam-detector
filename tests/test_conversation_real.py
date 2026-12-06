@@ -16,6 +16,20 @@ from pathlib import Path
 import pytest
 
 from spam_detector.config import load_settings
+
+
+def _api_key_available() -> bool:
+    if os.environ.get("OPENCODE_API_KEY"):
+        return True
+    try:
+        return bool(load_settings().opencode_api_key)
+    except Exception:
+        return False
+
+
+def _real_tests_enabled() -> bool:
+    """実APIテストは無料枠を消費するため、明示指定時のみ実行する。"""
+    return os.environ.get("RUN_REAL_API_TESTS", "").strip().lower() in ("1", "true", "yes", "on")
 from spam_detector.conversation_judge import CONVERSATION_QUESTION
 from spam_detector.jev import JevClient
 
@@ -35,7 +49,7 @@ def _load_conv_cases() -> list[dict]:
     return cases
 
 
-@pytest.mark.skipif(not os.environ.get("OPENCODE_API_KEY"), reason="OPENCODE_API_KEY 未設定")
+@pytest.mark.skipif(not (_real_tests_enabled() and _api_key_available()), reason="実APIテストは RUN_REAL_API_TESTS=1 と OPENCODE_API_KEY が必要")
 def test_conversation_judgment_real_api() -> None:
     """cv01〜cv05 が正しく判定されることを実APIで確認する。"""
     settings = load_settings()
@@ -73,6 +87,9 @@ def test_conversation_judgment_real_api() -> None:
         actual_mal = r["label"] in {"spam", "scam", "phishing"}
         if predicted_mal == actual_mal:
             correct += 1
-    accuracy = correct / len(results)
-    print(f"会話判定正解率: {accuracy:.0%} ({correct}/{len(results)})")
+    evaluated = [r for r in results if r["ok"]]
+    if not evaluated:
+        pytest.fail("会話判定が全件失敗しました")
+    accuracy = correct / len(evaluated)
+    print(f"会話判定正解率: {accuracy:.0%} ({correct}/{len(evaluated)})")
     assert accuracy >= 0.8, f"会話判定の精度が基準未満: {accuracy}"

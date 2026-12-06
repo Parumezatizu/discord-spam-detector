@@ -6,13 +6,19 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=discordbot
+Group=discordbot
 WorkingDirectory=/opt/discord-spam-detector
 EnvironmentFile=/opt/discord-spam-detector/.env
+Environment=HF_HOME=/opt/discord-spam-detector/.cache/huggingface
 ExecStart=/opt/discord-spam-detector/.venv/bin/python -m spam_detector.cli run
 Restart=on-failure
 RestartSec=10
-MemoryMax=3G
-CPUQuota=200%
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+# ローカル推論（Laya）を使う場合は 4G 程度を推奨
+MemoryMax=4G
+CPUQuota=400%
 
 [Install]
 WantedBy=multi-user.target
