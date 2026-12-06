@@ -80,16 +80,41 @@ def test_conversation_judgment_real_api() -> None:
 
     correct = 0
     for r in results:
-        if not r["ok"]:
+        if not r["ok"] or r["label"] not in {"normal", "spam", "scam", "phishing"}:
             continue
         # 会話判定は category ベースが主（harassment_flood 等の荒らしカテゴリも悪意扱い）
         predicted_mal = r["category"] != "normal"
         actual_mal = r["label"] in {"spam", "scam", "phishing"}
         if predicted_mal == actual_mal:
             correct += 1
-    evaluated = [r for r in results if r["ok"]]
+    evaluated = [r for r in results if r["ok"] and r["label"] in {"normal", "spam", "scam", "phishing"}]
     if not evaluated:
         pytest.fail("会話判定が全件失敗しました")
     accuracy = correct / len(evaluated)
     print(f"会話判定正解率: {accuracy:.0%} ({correct}/{len(evaluated)})")
     assert accuracy >= 0.8, f"会話判定の精度が基準未満: {accuracy}"
+
+@pytest.mark.skipif(not (_real_tests_enabled() and _api_key_available()), reason="実APIテストは RUN_REAL_API_TESTS=1 と OPENCODE_API_KEY が必要")
+def test_unhealthy_conversation_sample() -> None:
+    """追加した不健全サンプル（cv06）が不健全として判定されること。"""
+    settings = load_settings()
+    cases = [c for c in _load_conv_cases() if c["id"] == "cv06"]
+    if not cases:
+        pytest.skip("cv06 がありません")
+
+    async def _run():
+        client = JevClient(
+            settings.opencode_api_key,
+            endpoint=settings.jev.endpoint,
+            model=settings.jev.model,
+            timeout_seconds=settings.jev.timeout_seconds,
+            categories=settings.detection.categories,
+        )
+        try:
+            return await client.classify(cases[0]["text"], question=CONVERSATION_QUESTION)
+        finally:
+            await client.close()
+
+    res = asyncio.run(_run())
+    assert res.ok
+    assert (res.p_unhealthy or 0.0) >= 0.2 or res.category != "normal"

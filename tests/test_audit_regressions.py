@@ -960,7 +960,7 @@ def test_setup_interactive_writes_env_without_printing_secrets(
     env_path = tmp_path / ".env"
     secrets = iter(["dummy-discord-token", "dummy-opencode-key"])
     monkeypatch.setattr("getpass.getpass", lambda prompt="": next(secrets))
-    inputs = iter(["123456789", "111:222", "333"])
+    inputs = iter(["123456789", "111:222", "333", "spam,sensitive,abuse"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
     rc = cmd_setup(SimpleNamespace(env_file=str(env_path), advanced=False, non_interactive=False))
     captured = capsys.readouterr()
@@ -973,6 +973,7 @@ def test_setup_interactive_writes_env_without_printing_secrets(
     assert "ALERT_CHANNEL_ID=123456789" in text
     assert "ALERT_CHANNEL_MAP=111:222" in text
     assert "WATCH_CHANNEL_IDS=333" in text
+    assert "DETECTION_CATEGORIES=spam,sensitive,abuse" in text
     assert "ENFORCEMENT=timeout" in text
     assert "dummy-discord-token" not in captured.out + captured.err
     assert "dummy-opencode-key" not in captured.out + captured.err
@@ -999,6 +1000,7 @@ def test_setup_non_interactive_uses_environment(
     assert "ALERT_CHANNEL_MAP=222:333" in text
     assert "TIMEOUT_MINUTES=15" in text
     assert "BAN_DRY_RUN=true" in text
+    assert "DETECTION_CATEGORIES=spam,sensitive,abuse" in text
 
 
 # --- 不健全判定（第2質問） ---
@@ -1098,11 +1100,14 @@ def test_config_unhealthy_threshold(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
 
 def test_unhealthy_question_covers_sensitive_and_abuse() -> None:
-    from spam_detector.jev import UNHEALTHY_QUESTION
+    from spam_detector.jev import ABUSE_QUESTION, SENSITIVE_QUESTION
 
-    text = json.dumps(UNHEALTHY_QUESTION, ensure_ascii=False)
-    for keyword in ("性的", "暴言", "侮辱", "脅迫", "ヘイト", "位置情報"):
-        assert keyword in text
+    sensitive = json.dumps(SENSITIVE_QUESTION, ensure_ascii=False)
+    abuse = json.dumps(ABUSE_QUESTION, ensure_ascii=False)
+    for keyword in ("性的", "暴力", "ヘイト", "位置情報"):
+        assert keyword in sensitive
+    for keyword in ("暴言", "侮辱", "脅迫", "排泄物"):
+        assert keyword in abuse
 
 
 def test_default_unhealthy_thresholds_are_strict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1111,3 +1116,169 @@ def test_default_unhealthy_thresholds_are_strict(tmp_path: Path, monkeypatch: py
     s = load_settings(env_file=tmp_path / "missing.env")
     assert s.ban.unhealthy_threshold == pytest.approx(0.20)
     assert s.ban.unhealthy_auto_threshold == pytest.approx(0.20)
+
+
+# --- カテゴリ選択（spam / sensitive / abuse） ---
+
+def test_jev_client_sends_only_selected_categories() -> None:
+    client = JevClient("dummy", max_concurrency=1, categories=("sensitive", "abuse"))
+    seen = {}
+
+    async def fake(payload):
+        seen.update(json.loads(payload))
+        return JevResult(ok=True, p_sensitive=0.9, p_abuse=0.2)
+
+    client._post_with_retries = fake
+    r = asyncio.run(client.classify("test"))
+    assert r.ok
+    assert set(seen["questions"].keys()) == {"sensitive", "abuse"}
+
+
+def test_parse_sensitive_and_abuse_answers() -> None:
+    client = _client()
+    body = json.dumps({
+        "answers": {
+            "category": {"choice": "normal", "probabilities": {"normal": 0.9, "spam": 0.1}},
+            "sensitive": {"choice": "sensitive", "probabilities": {"safe": 0.1, "sensitive": 0.9}},
+            "abuse": {"choice": "safe", "probabilities": {"safe": 0.8, "abusive": 0.2}},
+        },
+        "usage": {"cost": 0},
+    })
+    r = client._parse(body, 10)
+    assert r.ok
+    assert r.p_sensitive == pytest.approx(0.9)
+    assert r.p_abuse == pytest.approx(0.2)
+    assert r.p_unhealthy == pytest.approx(0.9)
+
+
+def test_policy_abuse_only_ignores_spam_probability(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "s.db")
+    try:
+        pol = NewMemberPolicy(
+            store, dry_run=False, require_context_confirmation=False,
+            categories=("abuse",), unhealthy_threshold=0.2, unhealthy_auto_threshold=0.2,
+        )
+        d = pol.decide(
+            user_hash="u", guild_hash="g",
+            decision=BackendDecision(
+                ok=True, p_malicious=1.0, p_abuse=0.9, backend="jev_free"
+            ),
+            member_state=None,
+        )
+        assert d.action == Action.TIMEOUT
+        assert "暴言" in d.reason
+    finally:
+        store.close()
+
+
+def test_policy_sensitive_only_ignores_spam_probability(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "s.db")
+    try:
+        pol = NewMemberPolicy(
+            store, dry_run=False, require_context_confirmation=False,
+            categories=("sensitive",), unhealthy_threshold=0.2, unhealthy_auto_threshold=0.2,
+        )
+        d = pol.decide(
+            user_hash="u", guild_hash="g",
+            decision=BackendDecision(
+                ok=True, p_malicious=1.0, p_sensitive=0.9, backend="jev_free"
+            ),
+            member_state=None,
+        )
+        assert d.action == Action.TIMEOUT
+        assert "センシティブ" in d.reason
+    finally:
+        store.close()
+
+
+def test_policy_spam_only_ignores_unhealthy_probability(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "s.db")
+    try:
+        pol = NewMemberPolicy(
+            store, dry_run=False, require_context_confirmation=False,
+            categories=("spam",), unhealthy_threshold=0.2, unhealthy_auto_threshold=0.2,
+        )
+        d = pol.decide(
+            user_hash="u", guild_hash="g",
+            decision=BackendDecision(
+                ok=True, p_malicious=0.1, p_sensitive=0.99, p_abuse=0.99, backend="jev_free"
+            ),
+            member_state=None,
+        )
+        assert d.action == Action.NONE
+    finally:
+        store.close()
+
+
+def test_config_detection_categories(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("DETECTION_CATEGORIES", "sensitive,abuse")
+    s = load_settings(env_file=tmp_path / "missing.env")
+    assert s.detection.categories == ("sensitive", "abuse")
+    monkeypatch.setenv("DETECTION_CATEGORIES", "none")
+    s2 = load_settings(env_file=tmp_path / "missing.env")
+    assert s2.detection.categories == ()
+
+
+# --- 設定変更コマンド ---
+
+def test_config_show_hides_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from spam_detector.cli import cmd_config
+
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "DISCORD_TOKEN=dummy-secret-token\n"
+        "OPENCODE_API_KEY=dummy-secret-key\n"
+        "DETECTION_CATEGORIES=sensitive,abuse\n"
+        "TIMEOUT_MINUTES=720\n",
+        encoding="utf-8",
+    )
+    env_path.chmod(0o600)
+    monkeypatch.setenv("DETECTION_CATEGORIES", "sensitive,abuse")
+    monkeypatch.setenv("TIMEOUT_MINUTES", "720")
+    monkeypatch.setenv("DISCORD_TOKEN", "dummy-secret-token")
+    monkeypatch.setenv("OPENCODE_API_KEY", "dummy-secret-key")
+    rc = cmd_config(SimpleNamespace(action="show", key=None, value=None, env_file=str(env_path)))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "sensitive" in out and "abuse" in out
+    assert "720" in out
+    assert "dummy-secret-token" not in out
+    assert "dummy-secret-key" not in out
+
+
+def test_config_set_and_get(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from spam_detector.cli import cmd_config
+
+    env_path = tmp_path / ".env"
+    env_path.write_text("TIMEOUT_MINUTES=60\n", encoding="utf-8")
+    env_path.chmod(0o600)
+    monkeypatch.delenv("TIMEOUT_MINUTES", raising=False)
+    rc = cmd_config(SimpleNamespace(
+        action="set", key="TIMEOUT_MINUTES", value="720", env_file=str(env_path)
+    ))
+    assert rc == 0
+    assert "TIMEOUT_MINUTES=720" in env_path.read_text(encoding="utf-8")
+    capsys.readouterr()
+    rc2 = cmd_config(SimpleNamespace(
+        action="get", key="TIMEOUT_MINUTES", value=None, env_file=str(env_path)
+    ))
+    out = capsys.readouterr().out
+    assert rc2 == 0 and "720" in out
+
+
+def test_config_refuses_secret_key(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from spam_detector.cli import cmd_config
+
+    rc = cmd_config(SimpleNamespace(
+        action="set", key="DISCORD_TOKEN", value="dummy", env_file=str(tmp_path / ".env")
+    ))
+    assert rc == 1
+    assert "setup" in capsys.readouterr().err
+
+
+def test_unhealthy_conversation_sample_is_anonymized() -> None:
+    rows = [json.loads(l) for l in open("tests/data/messages.jsonl", encoding="utf-8") if l.strip()]
+    cv06 = next(r for r in rows if r["id"] == "cv06")
+    assert cv06["label"] == "unhealthy"
+    assert "AとB" in cv06["text"]
+    assert cv06["text"].count(":") >= 7

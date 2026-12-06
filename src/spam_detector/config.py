@@ -50,6 +50,25 @@ def _split_ids(raw: str | None) -> tuple[int, ...]:
     return tuple(out)
 
 
+VALID_DETECTION_CATEGORIES: tuple[str, ...] = ("spam", "sensitive", "abuse")
+
+
+def _categories(value: Any) -> tuple[str, ...]:
+    """判定カテゴリを読む。"none" でモデル判定を無効化（ルールのみ）。"""
+    if value is None:
+        return VALID_DETECTION_CATEGORIES
+    if isinstance(value, str):
+        parts = [p.strip().lower() for p in value.split(",") if p.strip()]
+    elif isinstance(value, (list, tuple, set)):
+        parts = [str(p).strip().lower() for p in value if str(p).strip()]
+    else:
+        return VALID_DETECTION_CATEGORIES
+    if "none" in parts or "off" in parts or "disabled" in parts:
+        return ()
+    selected = tuple(p for p in VALID_DETECTION_CATEGORIES if p in set(parts))
+    return selected or VALID_DETECTION_CATEGORIES
+
+
 def _channel_map(value: Any) -> dict[int, int]:
     """監視チャンネルID -> 警告チャンネルID の対応を読む。
 
@@ -164,7 +183,7 @@ class BanSettings:
     unban_command: str = "!unban"          # 誤BAN解除コマンド（管理者のみ）
     untimeout_command: str = "!untimeout"  # タイムアウト解除コマンド（管理者のみ）
     enforcement: str = "timeout"           # 自動処分: timeout / ban / none
-    timeout_minutes: int = 60              # タイムアウト期間（1〜40320分）
+    timeout_minutes: int = 720             # タイムアウト期間（1〜40320分）
     unhealthy_threshold: float = 0.20      # 不健全表現として検知・保留にする下限
     unhealthy_auto_threshold: float = 0.20 # 不健全表現を自動処分する下限
 
@@ -177,6 +196,18 @@ class AlertSettings:
     excerpt_chars: int = 120
     # 監視チャンネルID -> 警告チャンネルID。未指定なら channel_id を使う。
     channel_map: dict[int, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class DetectionSettings:
+    """Jev に問い合わせる判定カテゴリ。
+
+    spam: スパム・詐欺・フィッシングの4分類
+    sensitive: 性的・暴力・グロ・自殺助長・差別・個人情報晒しなど
+    abuse: 暴言・侮辱・脅迫・排泄物卑語など
+    複数指定できる。空（none）ならモデル判定を行わない。
+    """
+    categories: tuple[str, ...] = VALID_DETECTION_CATEGORIES
 
 
 @dataclass(frozen=True)
@@ -198,6 +229,7 @@ class Settings:
     rules: RuleSettings = field(default_factory=RuleSettings)
     watch: WatchSettings = field(default_factory=WatchSettings)
     ban: BanSettings = field(default_factory=BanSettings)
+    detection: DetectionSettings = field(default_factory=DetectionSettings)
     alert: AlertSettings = field(default_factory=AlertSettings)
     runtime: RuntimeSettings = field(default_factory=RuntimeSettings)
 
@@ -314,6 +346,11 @@ def load_settings(env_file: str | Path | None = None, yaml_path: str | Path | No
             _env("ALERT_CHANNEL_MAP") or yget("alert", "channel_map", {})
         ),
     )
+    detection = DetectionSettings(
+        categories=_categories(
+            _env("DETECTION_CATEGORIES") or yget("detection", "categories", None)
+        )
+    )
     runtime = RuntimeSettings(
         max_inflight=max(1, int(_env("MAX_INFLIGHT") or yget("runtime", "max_inflight", RuntimeSettings.max_inflight))),
         alert_cooldown_seconds=max(0, int(_env("ALERT_COOLDOWN_SECONDS") or yget("runtime", "alert_cooldown_seconds", RuntimeSettings.alert_cooldown_seconds))),
@@ -330,6 +367,7 @@ def load_settings(env_file: str | Path | None = None, yaml_path: str | Path | No
         rules=rules,
         watch=watch,
         ban=ban,
+        detection=detection,
         alert=alert,
         runtime=runtime,
     )

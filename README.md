@@ -16,7 +16,8 @@ OpenCode の判断特化モデル **Jev 1.13 Free**（SystemOne API）と、ロ�
 - **3段バックエンド**: Jev Free（無料・期間限定）→ OpenCode Go（Jev 1.14、設定時・予算内のみ）→ ローカル Laya（無料・オフライン）
 - **Circuit Breaker**: 連続失敗でバックエンドを一時的に隔離し、半開きでは1回だけ試行して自動復帰
 - **自動処分は Dry Run が既定**: 初期状態では検知と通知のみ。処分方法は **タイムアウト（既定）** または BAN を選べる
-- **タイムアウト方式**: Discord の投稿禁止（既定60分）を使う。BAN より影響を小さくでき、誤検知時の復旧も容易
+- **タイムアウト方式**: Discord の投稿禁止（既定720分＝12時間）を使う。BAN より影響を小さくでき、誤検知時の復旧も容易
+- **判定カテゴリを選択可能**: `spam`（スパム・詐欺・フィッシング）/ `sensitive`（性的・暴力・ヘイト等）/ `abuse`（暴言・侮辱）を個別または複数選択
 - **不健全表現を独立判定**: 性的・猥褻・暴言・侮辱・脅迫・ヘイト・暴力・自傷助長・未成年不適切・位置情報晒しを、スパム4分類とは別の質問で判定
 - **自動処分は Jev の高確率判定と会話文脈の確認が揃った場合だけ**。ローカル単独では処分しない
 - **チャンネル別の警告先**: `ALERT_CHANNEL_MAP` で監視チャンネルIDごとに警告チャンネルIDを指定可能
@@ -78,6 +79,42 @@ python -m spam_detector.cli run
 
 `laya` が未インストールの場合、`local.enabled=true` でもバックエンド登録時に自動で除外されます（警告ログのみ）。CPU 専用環境でも動作します（GPU 不要）。必要スペックは [docs/specs.md](docs/specs.md) を参照してください。
 
+## 設定変更
+
+対話セットアップ:
+
+```bash
+python -m spam_detector.cli setup
+python -m spam_detector.cli setup --advanced
+```
+
+個別の設定変更（秘密情報は表示されません）:
+
+```bash
+# 現在の有効設定を表示
+python -m spam_detector.cli config show
+
+# タイムアウトを12時間に変更
+python -m spam_detector.cli config set TIMEOUT_MINUTES 720
+
+# 判定カテゴリを sensitive と abuse だけにする
+python -m spam_detector.cli config set DETECTION_CATEGORIES sensitive,abuse
+
+# 値を確認
+python -m spam_detector.cli config get DETECTION_CATEGORIES
+```
+
+判定カテゴリ:
+
+| 値 | 内容 |
+|---|---|
+| `spam` | スパム・詐欺・フィッシングの4分類 |
+| `sensitive` | 性的・暴力・グロ・自殺助長・差別・ヘイト・個人情報晒し |
+| `abuse` | 暴言・侮辱・脅迫・排泄物卑語 |
+| `none` | モデル判定をしない（ルールのみ） |
+
+既定は `spam,sensitive,abuse`（全部）です。複数指定できます。
+
 ## 運用モード
 
 `config.yaml` または環境変数で設定します（[config.example.yaml](config.example.yaml) 参照）。
@@ -106,7 +143,7 @@ Go を使う場合は、Console 側で **Extra Usage を無効**にしてくだ�
 
 - **Dry Run が既定**（`BAN_DRY_RUN=true`）: 自動処分せず、警告チャンネルへ通知のみ
 - 処分方法は `ENFORCEMENT` で選択:
-  - `timeout`（既定）: Discord のタイムアウト。`TIMEOUT_MINUTES`（既定60分、最大28日）
+  - `timeout`（既定）: Discord のタイムアウト。`TIMEOUT_MINUTES`（既定720分（12時間）、最大28日）
   - `ban`: Discord の BAN
   - `none`: 通知のみ
 - 自動処分の条件（すべて満たす場合のみ）:
@@ -164,7 +201,7 @@ python -m spam_detector.cli evaluate --backend local --split test
 
 CI（`.github/workflows/ci.yml`）は Python 3.11/3.12 の単体テスト、ruff の未定義名チェック、gitleaks によるシークレットスキャンを実行します。
 
-実測結果は [docs/evaluation.md](docs/evaluation.md) にまとめてあります。評価データは41件（単発36件 + 会話5件）の合成データで、`tune` / `test` に層化分割しています。件数が少ないため、結果は参考値として扱ってください。
+実測結果は [docs/evaluation.md](docs/evaluation.md) にまとめてあります。評価データは42件（単発36件 + 会話6件）の合成データで、`tune` / `test` に層化分割しています。件数が少ないため、結果は参考値として扱ってください。
 
 ## ドキュメント
 

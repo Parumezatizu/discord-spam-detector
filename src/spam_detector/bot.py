@@ -60,6 +60,10 @@ class SpamBot(discord.Client):
         backends = []
         s = self.settings
 
+        # DETECTION_CATEGORIES=none の場合はモデル判定を登録しない（ルールのみ）。
+        if not s.detection.categories:
+            return BackendRouter([], state_store=self.store, timeout_seconds=s.runtime.router_timeout_seconds)
+
         # 1. Jev Free（Zen）
         if s.opencode_api_key:
             backends.append(JevBackend(
@@ -71,6 +75,7 @@ class SpamBot(discord.Client):
                 rate_limit_per_min=s.jev.rate_limit_per_min,
                 breaker=CircuitBreaker(failure_threshold=3, recovery_seconds=120.0),
                 user_agent=s.jev.user_agent,
+                categories=s.detection.categories,
             ))
 
         # 2. Jev 1.14（Go、有効かつ予算>0 の場合のみ）
@@ -84,6 +89,7 @@ class SpamBot(discord.Client):
                 max_concurrency=2, rate_limit_per_min=10,
                 breaker=CircuitBreaker(failure_threshold=2, recovery_seconds=300.0),
                 user_agent=s.jev.user_agent,
+                categories=s.detection.categories,
             ))
             go_guard = GoBudgetGuard(
                 s.opencode_api_key,
@@ -511,7 +517,7 @@ def run_bot(settings: Settings | None = None) -> None:
         raise SystemExit("DISCORD_TOKEN が未設定です。.env を確認してください。")
 
     bot = SpamBot(settings)
-    if not bot.router.backends:
+    if not bot.router.backends and settings.detection.categories:
         bot.store.close()
         raise SystemExit(
             "判定バックエンドがありません。OPENCODE_API_KEY を設定するか、"

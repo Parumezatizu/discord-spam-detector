@@ -128,6 +128,7 @@ async def run_evaluation(
         max_concurrency=max(concurrency_levels or (settings.jev.max_concurrency,)),
         rate_limit_per_min=settings.jev.rate_limit_per_min,
         user_agent=settings.jev.user_agent,
+        categories=settings.detection.categories,
     )
 
     report: dict[str, Any] = {
@@ -192,6 +193,7 @@ async def run_evaluation(
             max_concurrency=conc,
             rate_limit_per_min=settings.jev.rate_limit_per_min,
             user_agent=settings.jev.user_agent,
+            categories=settings.detection.categories,
         )
         sample = cases[: min(12, len(cases))]
         t0 = time.monotonic()

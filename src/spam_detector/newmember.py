@@ -63,11 +63,13 @@ class NewMemberMonitor:
             timeout_minutes=settings.ban.timeout_minutes,
             unhealthy_threshold=settings.ban.unhealthy_threshold,
             unhealthy_auto_threshold=settings.ban.unhealthy_auto_threshold,
+            categories=settings.detection.categories,
         )
         self.track_rejoins = settings.watch.track_rejoins
         self.pending_cooldown = settings.runtime.pending_cooldown_seconds
         self.conversation_threshold = settings.jev.conversation_threshold
         self.unhealthy_threshold = settings.ban.unhealthy_threshold
+        self.categories = settings.detection.categories
         # 同一内容の再判定を避けるキャッシュ: (user_hash, content_hash) -> (時刻, 判定)
         # ルール判定とメッセージ数の記録は毎回行う（連投ルールを dedup で潰さない）。
         self._recent: dict[tuple[str, str], tuple[float, BackendDecision]] = {}
@@ -160,7 +162,7 @@ class NewMemberMonitor:
         # 2) バックエンド判定（ルール未ヒットのみ。ルール検知済みなら Jev を呼ばない）
         if rule_hits:
             decision = BackendDecision(ok=True, category="rule_hit", backend="rules")
-        elif sanitized:
+        elif sanitized and self.categories:
             key = (uh, chash)
             cached = self._recent.get(key)
             if cached is not None and now - cached[0] < self._dedup_window and cached[1].ok:
@@ -175,7 +177,7 @@ class NewMemberMonitor:
                         cutoff = now - self._dedup_window * 10
                         self._recent = {k: v for k, v in self._recent.items() if v[0] >= cutoff}
         else:
-            # 制御文字だけ等でサニタイズ後に空になった場合は正常扱い（保留にしない）
+            # 空文字、または DETECTION_CATEGORIES=none の場合はモデル判定をしない
             decision = BackendDecision(ok=True, p_malicious=0.0, category="normal", backend="rules")
 
         # 3) 高確率の BAN 候補だけ文脈確認（API消費を抑える）

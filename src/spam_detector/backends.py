@@ -41,7 +41,9 @@ class BackendDecision:
     """バックエンド非依存の判定結果。"""
     ok: bool
     p_malicious: float | None = None      # 悪意確率（バックエンドごとに尺度が異なる場合あり）
-    p_unhealthy: float | None = None       # 不健全表現の確率（Jev の第2質問）
+    p_sensitive: float | None = None       # センシティブ確率
+    p_abuse: float | None = None           # 暴言・侮辱確率
+    p_unhealthy: float | None = None       # 後方互換: max(p_sensitive, p_abuse)
     category: str | None = None
     backend: str = ""
     latency_ms: int = 0
@@ -171,6 +173,7 @@ class JevBackend:
         rate_limit_per_min: int = 30,
         breaker: CircuitBreaker | None = None,
         user_agent: str | None = None,
+        categories: tuple[str, ...] | None = None,
     ) -> None:
         self.name = name
         self.kind = kind
@@ -198,11 +201,15 @@ class JevBackend:
             return BackendDecision(ok=False, backend=self.name, error=result.error, latency_ms=result.latency_ms)
         if result.ok:
             p_mal = result.p_malicious
-            if p_mal is None:
-                # p_normal 欠落を「悪意1.0」と解釈してはならない。
+            p_sensitive = result.p_sensitive
+            p_abuse = result.p_abuse
+            p_unhealthy = result.p_unhealthy
+            if p_mal is None and p_sensitive is None and p_abuse is None and p_unhealthy is None:
+                # 何も確率が無いレスポンスを悪意1.0として扱わない。
                 self.breaker.record_failure()
-                return BackendDecision(ok=False, backend=self.name, error="missing_normal_probability")
-            p_mal = max(0.0, min(1.0, p_mal))
+                return BackendDecision(ok=False, backend=self.name, error="missing_probabilities")
+            if p_mal is not None:
+                p_mal = max(0.0, min(1.0, p_mal))
             self.breaker.record_success()
             # Go は購読枠内だと usage.cost が 0 になる。月次枠への消費額
             # (opencode.allowance) があればそれを予算ガードの実額として使う。
@@ -212,12 +219,17 @@ class JevBackend:
                 cost_usd = result.cost
             else:
                 cost_usd = None
-            p_unhealthy = result.p_unhealthy
+            if p_sensitive is not None:
+                p_sensitive = max(0.0, min(1.0, p_sensitive))
+            if p_abuse is not None:
+                p_abuse = max(0.0, min(1.0, p_abuse))
             if p_unhealthy is not None:
                 p_unhealthy = max(0.0, min(1.0, p_unhealthy))
+            elif p_sensitive is not None or p_abuse is not None:
+                p_unhealthy = max(x for x in (p_sensitive, p_abuse) if x is not None)
             return BackendDecision(
-                ok=True, p_malicious=p_mal, p_unhealthy=p_unhealthy,
-                category=result.category,
+                ok=True, p_malicious=p_mal, p_sensitive=p_sensitive, p_abuse=p_abuse,
+                p_unhealthy=p_unhealthy, category=result.category,
                 backend=self.name, latency_ms=result.latency_ms, tokens_in=result.input_tokens,
                 cost_usd=cost_usd,
             )

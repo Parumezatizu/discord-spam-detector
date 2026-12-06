@@ -98,8 +98,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
         alert_channel = os.environ.get("ALERT_CHANNEL_ID", "").strip() or current.get("ALERT_CHANNEL_ID", "")
         alert_map = os.environ.get("ALERT_CHANNEL_MAP", "").strip() or current.get("ALERT_CHANNEL_MAP", "")
         watch_channels = os.environ.get("WATCH_CHANNEL_IDS", "").strip() or current.get("WATCH_CHANNEL_IDS", "")
+        categories = os.environ.get("DETECTION_CATEGORIES", "").strip() or current.get("DETECTION_CATEGORIES", "spam,sensitive,abuse")
         enforcement = os.environ.get("ENFORCEMENT", "").strip() or current.get("ENFORCEMENT", "timeout")
-        timeout_minutes = os.environ.get("TIMEOUT_MINUTES", "").strip() or current.get("TIMEOUT_MINUTES", "60")
+        timeout_minutes = os.environ.get("TIMEOUT_MINUTES", "").strip() or current.get("TIMEOUT_MINUTES", "720")
         unhealthy_threshold = os.environ.get("UNHEALTHY_THRESHOLD", "").strip() or current.get("UNHEALTHY_THRESHOLD", "0.20")
         unhealthy_auto = os.environ.get("UNHEALTHY_AUTO_THRESHOLD", "").strip() or current.get("UNHEALTHY_AUTO_THRESHOLD", "0.20")
         dry_run = os.environ.get("BAN_DRY_RUN", "").strip() or current.get("BAN_DRY_RUN", "true")
@@ -116,16 +117,20 @@ def cmd_setup(args: argparse.Namespace) -> int:
             "監視チャンネルID（カンマ区切り / 空 = 全チャンネル）",
             current.get("WATCH_CHANNEL_IDS", ""),
         )
+        categories = _ask(
+            "判定カテゴリ（spam,sensitive,abuse / カンマ区切り / none）",
+            current.get("DETECTION_CATEGORIES", "spam,sensitive,abuse"),
+        )
         if args.advanced:
             enforcement = _ask("自動処分 (timeout/ban/none)", current.get("ENFORCEMENT", "timeout"))
-            timeout_minutes = _ask("タイムアウト分数", current.get("TIMEOUT_MINUTES", "60"))
+            timeout_minutes = _ask("タイムアウト分数", current.get("TIMEOUT_MINUTES", "720"))
             unhealthy_threshold = _ask("不健全として検知する確率", current.get("UNHEALTHY_THRESHOLD", "0.20"))
             unhealthy_auto = _ask("不健全で自動処分する確率", current.get("UNHEALTHY_AUTO_THRESHOLD", "0.20"))
             dry_run = "true" if _ask("Dry Run のままにする (y/n)", "y").lower().startswith("y") else "false"
         else:
             # 単純セットアップでは安全側の既定値を使う
             enforcement = current.get("ENFORCEMENT", "timeout")
-            timeout_minutes = current.get("TIMEOUT_MINUTES", "60")
+            timeout_minutes = current.get("TIMEOUT_MINUTES", "720")
             unhealthy_threshold = current.get("UNHEALTHY_THRESHOLD", "0.20")
             unhealthy_auto = current.get("UNHEALTHY_AUTO_THRESHOLD", "0.20")
             dry_run = current.get("BAN_DRY_RUN", "true")
@@ -146,7 +151,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     try:
         timeout_minutes = str(max(1, min(40320, int(timeout_minutes))))
     except ValueError:
-        timeout_minutes = "60"
+        timeout_minutes = "720"
     try:
         unhealthy_threshold = str(max(0.0, min(1.0, float(unhealthy_threshold))))
     except ValueError:
@@ -155,12 +160,21 @@ def cmd_setup(args: argparse.Namespace) -> int:
         unhealthy_auto = str(max(0.0, min(1.0, float(unhealthy_auto))))
     except ValueError:
         unhealthy_auto = "0.20"
+    from .config import VALID_DETECTION_CATEGORIES
+
+    cat_parts = [c.strip().lower() for c in str(categories).split(",") if c.strip()]
+    if "none" in cat_parts or "off" in cat_parts or "disabled" in cat_parts:
+        categories = "none"
+    else:
+        selected_cats = [c for c in VALID_DETECTION_CATEGORIES if c in set(cat_parts)]
+        categories = ",".join(selected_cats) if selected_cats else "spam,sensitive,abuse"
 
     updates["DISCORD_TOKEN"] = token
     updates["OPENCODE_API_KEY"] = api_key
     updates["ALERT_CHANNEL_ID"] = alert_channel
     updates["ALERT_CHANNEL_MAP"] = alert_map
     updates["WATCH_CHANNEL_IDS"] = watch_channels
+    updates["DETECTION_CATEGORIES"] = categories
     updates["ENFORCEMENT"] = enforcement
     updates["TIMEOUT_MINUTES"] = timeout_minutes
     updates["UNHEALTHY_THRESHOLD"] = unhealthy_threshold
@@ -174,11 +188,109 @@ def cmd_setup(args: argparse.Namespace) -> int:
         return 1
 
     print(f"[OK] {env_path} を更新しました（権限600）。値は表示しません。")
-    print(f"  自動処分: {enforcement} / タイムアウト: {timeout_minutes}分 / Dry Run: {dry_run}")
+    print(f"  判定カテゴリ: {categories} / 自動処分: {enforcement} / タイムアウト: {timeout_minutes}分 / Dry Run: {dry_run}")
     print("次の手順:")
     print("  python -m spam_detector.cli selfcheck")
     print("  python -m spam_detector.cli run")
     return 0
+
+
+_PUBLIC_CONFIG_KEYS = {
+    "DETECTION_CATEGORIES": lambda s: list(s.detection.categories),
+    "DETECTION_THRESHOLD": lambda s: s.jev.threshold,
+    "CONVERSATION_THRESHOLD": lambda s: s.jev.conversation_threshold,
+    "JEV_USER_AGENT": lambda s: s.jev.user_agent,
+    "LOCAL_ENABLED": lambda s: s.local.enabled,
+    "LOCAL_THRESHOLD": lambda s: s.local.threshold,
+    "LOCAL_MAX_THREADS": lambda s: s.local.max_threads,
+    "GO_ENABLED": lambda s: s.go.enabled,
+    "GO_BUDGET_USD": lambda s: s.go.budget_usd,
+    "ENFORCEMENT": lambda s: s.ban.enforcement,
+    "TIMEOUT_MINUTES": lambda s: s.ban.timeout_minutes,
+    "UNHEALTHY_THRESHOLD": lambda s: s.ban.unhealthy_threshold,
+    "UNHEALTHY_AUTO_THRESHOLD": lambda s: s.ban.unhealthy_auto_threshold,
+    "BAN_DRY_RUN": lambda s: s.ban.dry_run,
+    "BAN_P_THRESHOLD": lambda s: s.ban.ban_p_threshold,
+    "REVIEW_P_THRESHOLD": lambda s: s.ban.review_p_threshold,
+    "WATCH_MESSAGES": lambda s: s.watch.watch_messages,
+    "WATCH_CHANNEL_IDS": lambda s: list(s.watch.channel_ids),
+    "EXCLUDE_ROLE_IDS": lambda s: list(s.watch.exclude_role_ids),
+    "WATCH_GUILD_IDS": lambda s: list(s.watch.guild_ids),
+    "ALERT_CHANNEL_ID": lambda s: s.alert.channel_id,
+    "ALERT_CHANNEL_MAP": lambda s: {str(k): v for k, v in s.alert.channel_map.items()},
+    "MAX_INFLIGHT": lambda s: s.runtime.max_inflight,
+    "ALERT_COOLDOWN_SECONDS": lambda s: s.runtime.alert_cooldown_seconds,
+    "PENDING_COOLDOWN_SECONDS": lambda s: s.runtime.pending_cooldown_seconds,
+    "ROUTER_TIMEOUT_SECONDS": lambda s: s.runtime.router_timeout_seconds,
+}
+
+_SECRET_CONFIG_KEYS = {"DISCORD_TOKEN", "OPENCODE_API_KEY", "HASH_SALT"}
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    """有効設定の表示・取得・変更（秘密情報は表示しない）。"""
+    env_path = Path(args.env_file)
+    if args.action == "show":
+        s = load_settings(env_file=str(env_path), yaml_path=getattr(args, "config", None))
+        data = {k: fn(s) for k, fn in _PUBLIC_CONFIG_KEYS.items()}
+        data["DISCORD_TOKEN_SET"] = bool(s.discord_token)
+        data["OPENCODE_API_KEY_SET"] = bool(s.opencode_api_key)
+        print(json.dumps(data, ensure_ascii=False, indent=2, default=str))
+        return 0
+
+    if not args.key:
+        print("[NG] key を指定してください。", file=sys.stderr)
+        return 1
+    key = args.key.upper()
+    if key in _SECRET_CONFIG_KEYS:
+        print("[NG] 秘密情報は setup で設定してください。", file=sys.stderr)
+        return 1
+    if key not in _PUBLIC_CONFIG_KEYS:
+        print(f"[NG] 変更できないキーです: {key}", file=sys.stderr)
+        print("利用可能: " + ", ".join(sorted(_PUBLIC_CONFIG_KEYS)), file=sys.stderr)
+        return 1
+
+    if args.action == "get":
+        s = load_settings(env_file=str(env_path), yaml_path=getattr(args, "config", None))
+        print(json.dumps(_PUBLIC_CONFIG_KEYS[key](s), ensure_ascii=False, default=str))
+        return 0
+
+    if args.action == "set":
+        if args.value is None:
+            print("[NG] value を指定してください。", file=sys.stderr)
+            return 1
+        if key == "DETECTION_CATEGORIES":
+            parts = [p.strip().lower() for p in args.value.split(",") if p.strip()]
+            valid = {"spam", "sensitive", "abuse", "none", "off", "disabled"}
+            if not parts or any(p not in valid for p in parts):
+                print("[NG] DETECTION_CATEGORIES は spam,sensitive,abuse または none です。", file=sys.stderr)
+                return 1
+        if key == "ENFORCEMENT" and args.value.lower() not in ("timeout", "ban", "none"):
+            print("[NG] ENFORCEMENT は timeout / ban / none です。", file=sys.stderr)
+            return 1
+        old = _read_env_values(env_path).get(key)
+        try:
+            _write_env_values(env_path, {key: args.value})
+            load_settings(env_file=str(env_path), yaml_path=getattr(args, "config", None))
+        except Exception as exc:
+            if old is None:
+                # 失敗時は追加した行を消せないため、空値に戻す
+                try:
+                    _write_env_values(env_path, {key: ""})
+                except Exception:
+                    pass
+            else:
+                try:
+                    _write_env_values(env_path, {key: old})
+                except Exception:
+                    pass
+            print(f"[NG] 設定値を反映できませんでした: {type(exc).__name__}", file=sys.stderr)
+            return 1
+        print(f"[OK] {key}={args.value} を {env_path} に保存しました（権限600）")
+        return 0
+
+    print("[NG] 不明な操作です。", file=sys.stderr)
+    return 1
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -224,6 +336,9 @@ def cmd_selfcheck(args: argparse.Namespace) -> int:
             print(f"[NG] {p}", file=sys.stderr)
         return 1
 
+    if not settings.detection.categories:
+        print("[OK] DETECTION_CATEGORIES=none（モデル判定なし・ルールのみ）")
+        return 0
     if not settings.opencode_api_key:
         # ローカルバックエンドのみで運用する場合は API 疎通確認をしない
         return 0
@@ -234,6 +349,7 @@ def cmd_selfcheck(args: argparse.Namespace) -> int:
             endpoint=settings.jev.endpoint,
             model=settings.jev.model,
             timeout_seconds=settings.jev.timeout_seconds,
+            categories=settings.detection.categories,
         )
         try:
             result = await client.classify("これは接続確認用のテストメッセージです。")
@@ -300,6 +416,13 @@ def main(argv: list[str] | None = None) -> int:
     p_setup.add_argument("--advanced", action="store_true", help="チャンネル別警告先や処分方法も設定")
     p_setup.add_argument("--non-interactive", action="store_true", help="環境変数から設定（プロンプトなし）")
     p_setup.set_defaults(func=cmd_setup)
+
+    p_cfg = sub.add_parser("config", help="有効設定の表示・取得・変更")
+    p_cfg.add_argument("action", choices=("show", "get", "set"))
+    p_cfg.add_argument("key", nargs="?", help="設定キー（get/set）")
+    p_cfg.add_argument("value", nargs="?", help="設定値（set）")
+    p_cfg.add_argument("--env-file", default=".env", help="対象の .env（既定: .env）")
+    p_cfg.set_defaults(func=cmd_config)
 
     p_check = sub.add_parser("selfcheck", help="設定とAPI疎通を確認")
     p_check.set_defaults(func=cmd_selfcheck)

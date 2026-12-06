@@ -3,6 +3,9 @@
 # 秘密情報はここに書かないこと（.env を使用）
 # 優先順位: 環境変数 > このファイル > 既定値
 
+detection:
+  categories: [spam, sensitive, abuse]  # spam / sensitive / abuse / none
+
 jev:
   model: jev-1.13-free
   threshold: 0.60
@@ -47,7 +50,7 @@ watch:
 ban:
   dry_run: true                 # 既定: 自動処分しない（通知のみ）
   enforcement: timeout           # timeout / ban / none
-  timeout_minutes: 60            # タイムアウト期間（1〜40320分）
+  timeout_minutes: 720           # タイムアウト期間（1〜40320分 / 720 = 12時間）
   ban_p_threshold: 0.90         # 自動処分に必要な確率
   review_p_threshold: 0.50      # これ以上は管理者確認
   unhealthy_threshold: 0.20     # 不健全表現として検知・保留にする下限
