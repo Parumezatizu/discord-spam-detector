@@ -999,3 +999,97 @@ def test_setup_non_interactive_uses_environment(
     assert "ALERT_CHANNEL_MAP=222:333" in text
     assert "TIMEOUT_MINUTES=15" in text
     assert "BAN_DRY_RUN=true" in text
+
+
+# --- 不健全判定（第2質問） ---
+
+def test_parse_unhealthy_question() -> None:
+    client = _client()
+    body = json.dumps({
+        "answers": {
+            "category": {"choice": "normal", "probabilities": {"normal": 0.9, "spam": 0.1}},
+            "unhealthy": {"choice": "unhealthy", "probabilities": {"safe": 0.07, "unhealthy": 0.93}},
+        },
+        "usage": {"cost": 0},
+    })
+    r = client._parse(body, 10)
+    assert r.ok
+    assert r.p_unhealthy == pytest.approx(0.93)
+    assert r.unhealthy_choice == "unhealthy"
+
+
+def test_jev_backend_sets_unhealthy_probability(monkeypatch: pytest.MonkeyPatch) -> None:
+    b = JevBackend("jev_free", BackendKind.JEV_FREE, "dummy", endpoint="http://invalid", model="x")
+
+    async def fake_classify(state, *, question=None):
+        return JevResult(ok=True, category="normal", p_normal=0.9, p_unhealthy=0.93)
+
+    monkeypatch.setattr(b._client, "classify", fake_classify)
+    d = asyncio.run(b.classify("test"))
+    assert d.ok and d.p_unhealthy == pytest.approx(0.93)
+
+
+def test_policy_unhealthy_high_probability_auto_timeout(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "s.db")
+    try:
+        pol = NewMemberPolicy(
+            store, dry_run=False, require_context_confirmation=True,
+            enforcement="timeout", unhealthy_threshold=0.30,
+        )
+        d = pol.decide(
+            user_hash="u", guild_hash="g",
+            decision=BackendDecision(ok=True, p_malicious=0.0, p_unhealthy=0.93, backend="jev_free"),
+            member_state=None, context_confirmed=False,
+        )
+        assert d.action == Action.TIMEOUT
+        assert "不健全" in d.reason
+    finally:
+        store.close()
+
+
+def test_policy_unhealthy_mid_probability_goes_pending(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "s.db")
+    try:
+        pol = NewMemberPolicy(store, dry_run=False, unhealthy_threshold=0.30)
+        d = pol.decide(
+            user_hash="u", guild_hash="g",
+            decision=BackendDecision(ok=True, p_malicious=0.0, p_unhealthy=0.32, backend="jev_free"),
+            member_state=None,
+        )
+        assert d.action == Action.PENDING and d.requires_review
+    finally:
+        store.close()
+
+
+def test_policy_unhealthy_local_goes_pending(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "s.db")
+    try:
+        pol = NewMemberPolicy(store, dry_run=False, require_context_confirmation=False)
+        d = pol.decide(
+            user_hash="u", guild_hash="g",
+            decision=BackendDecision(ok=True, p_malicious=0.0, p_unhealthy=0.99, backend="local"),
+            member_state=None,
+        )
+        assert d.action == Action.PENDING
+    finally:
+        store.close()
+
+
+def test_policy_unhealthy_dry_run_notifies(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "s.db")
+    try:
+        pol = NewMemberPolicy(store, dry_run=True)
+        d = pol.decide(
+            user_hash="u", guild_hash="g",
+            decision=BackendDecision(ok=True, p_malicious=0.0, p_unhealthy=0.93, backend="jev_free"),
+            member_state=None,
+        )
+        assert d.action == Action.NOTIFY and "Dry Run" in d.reason
+    finally:
+        store.close()
+
+
+def test_config_unhealthy_threshold(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("UNHEALTHY_THRESHOLD", "0.5")
+    s = load_settings(env_file=tmp_path / "missing.env")
+    assert s.ban.unhealthy_threshold == pytest.approx(0.5)

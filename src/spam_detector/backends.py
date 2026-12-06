@@ -41,6 +41,7 @@ class BackendDecision:
     """バックエンド非依存の判定結果。"""
     ok: bool
     p_malicious: float | None = None      # 悪意確率（バックエンドごとに尺度が異なる場合あり）
+    p_unhealthy: float | None = None       # 不健全表現の確率（Jev の第2質問）
     category: str | None = None
     backend: str = ""
     latency_ms: int = 0
@@ -211,8 +212,12 @@ class JevBackend:
                 cost_usd = result.cost
             else:
                 cost_usd = None
+            p_unhealthy = result.p_unhealthy
+            if p_unhealthy is not None:
+                p_unhealthy = max(0.0, min(1.0, p_unhealthy))
             return BackendDecision(
-                ok=True, p_malicious=p_mal, category=result.category,
+                ok=True, p_malicious=p_mal, p_unhealthy=p_unhealthy,
+                category=result.category,
                 backend=self.name, latency_ms=result.latency_ms, tokens_in=result.input_tokens,
                 cost_usd=cost_usd,
             )

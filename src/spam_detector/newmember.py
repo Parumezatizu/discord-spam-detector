@@ -61,10 +61,13 @@ class NewMemberMonitor:
             review_p_threshold=settings.ban.review_p_threshold,
             enforcement=settings.ban.enforcement,
             timeout_minutes=settings.ban.timeout_minutes,
+            unhealthy_threshold=settings.ban.unhealthy_threshold,
+            unhealthy_auto_threshold=settings.ban.unhealthy_auto_threshold,
         )
         self.track_rejoins = settings.watch.track_rejoins
         self.pending_cooldown = settings.runtime.pending_cooldown_seconds
         self.conversation_threshold = settings.jev.conversation_threshold
+        self.unhealthy_threshold = settings.ban.unhealthy_threshold
         # 同一内容の再判定を避けるキャッシュ: (user_hash, content_hash) -> (時刻, 判定)
         # ルール判定とメッセージ数の記録は毎回行う（連投ルールを dedup で潰さない）。
         self._recent: dict[tuple[str, str], tuple[float, BackendDecision]] = {}
@@ -117,6 +120,8 @@ class NewMemberMonitor:
         if not result.ok:
             return False
         if result.category in MALICIOUS_CONVERSATION_CATEGORIES:
+            return True
+        if result.p_unhealthy is not None and result.p_unhealthy >= self.unhealthy_threshold:
             return True
         return result.p_malicious is not None and result.p_malicious >= self.conversation_threshold
 

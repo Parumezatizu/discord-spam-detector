@@ -32,7 +32,7 @@ python3 -m venv .venv
 # 対話セットアップ（.env を自動作成・権限600。秘密情報は表示されない）
 .venv/bin/python -m spam_detector.cli setup
 
-# 処分方法・タイムアウト分数・Dry Run まで設定する場合
+# 処分方法・タイムアウト分数・不健全閾値・Dry Run まで設定する場合
 .venv/bin/python -m spam_detector.cli setup --advanced
 ```
 

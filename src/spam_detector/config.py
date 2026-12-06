@@ -165,6 +165,8 @@ class BanSettings:
     untimeout_command: str = "!untimeout"  # タイムアウト解除コマンド（管理者のみ）
     enforcement: str = "timeout"           # 自動処分: timeout / ban / none
     timeout_minutes: int = 60              # タイムアウト期間（1〜40320分）
+    unhealthy_threshold: float = 0.25      # 不健全表現として検知・保留にする下限
+    unhealthy_auto_threshold: float = 0.90 # 不健全表現を自動処分する下限
 
 
 @dataclass(frozen=True)
@@ -287,6 +289,15 @@ def load_settings(env_file: str | Path | None = None, yaml_path: str | Path | No
                 40320,
                 int(_env("TIMEOUT_MINUTES") or yget("ban", "timeout_minutes", BanSettings.timeout_minutes)),
             ),
+        ),
+        unhealthy_threshold=_clamp01(
+            float(_env("UNHEALTHY_THRESHOLD") or yget("ban", "unhealthy_threshold", BanSettings.unhealthy_threshold))
+        ),
+        unhealthy_auto_threshold=_clamp01(
+            float(
+                _env("UNHEALTHY_AUTO_THRESHOLD")
+                or yget("ban", "unhealthy_auto_threshold", BanSettings.unhealthy_auto_threshold)
+            )
         ),
     )
     alert_raw = _env("ALERT_CHANNEL_ID") or yget("alert", "channel_id", 0)

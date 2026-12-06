@@ -73,6 +73,8 @@ class NewMemberPolicy:
         trusted_backends: frozenset[str] = BAN_CAPABLE_BACKENDS,
         enforcement: str = "timeout",
         timeout_minutes: int = 60,
+        unhealthy_threshold: float = 0.25,
+        unhealthy_auto_threshold: float = 0.90,
     ) -> None:
         self.store = store
         self.watch_messages = watch_messages
@@ -86,6 +88,8 @@ class NewMemberPolicy:
         self.trusted_backends = frozenset(trusted_backends) & BAN_CAPABLE_BACKENDS
         self.enforcement = enforcement if enforcement in ("timeout", "ban", "none") else "timeout"
         self.timeout_minutes = max(1, min(40320, int(timeout_minutes)))
+        self.unhealthy_threshold = max(0.0, min(1.0, unhealthy_threshold))
+        self.unhealthy_auto_threshold = max(0.0, min(1.0, unhealthy_auto_threshold))
 
     def threshold_for(self, backend_name: str) -> float:
         return self.thresholds.get(backend_name, 0.60)
@@ -137,6 +141,11 @@ class NewMemberPolicy:
                 requires_review=True,
                 evidence=evidence + ["全バックエンドが利用不可"],
             )
+
+        # 不健全表現はスパム確率とは独立に判定する。
+        u = decision.p_unhealthy
+        if u is not None and u >= self.unhealthy_threshold:
+            return self._decide_unhealthy(decision=decision, p=u, evidence=evidence)
 
         p = decision.p_malicious
         threshold = self.threshold_for(decision.backend)
@@ -209,6 +218,62 @@ class NewMemberPolicy:
             action=Action.PENDING,
             reason=f"判定は疑わしいが BAN 条件不足（p={p:.2f}）",
             p_malicious=p, backend=decision.backend, requires_review=True, evidence=evidence,
+        )
+
+    def _decide_unhealthy(
+        self,
+        *,
+        decision: BackendDecision,
+        p: float,
+        evidence: list[str],
+    ) -> PolicyDecision:
+        """不健全表現の判定。高確率ならスパムと同じ処分経路に乗せる。"""
+        evidence = evidence + [f"不健全表現（p={p:.2f}）"]
+        if not self.is_trusted(decision.backend):
+            return PolicyDecision(
+                action=Action.PENDING,
+                reason=f"ローカル判定のみのため自動処分不可（不健全 p={p:.2f}）",
+                p_malicious=p, backend=decision.backend, requires_review=True,
+                evidence=evidence + ["ローカルモデル単独の自動処分は禁止"],
+            )
+        auto_threshold = max(self.unhealthy_threshold, self.unhealthy_auto_threshold)
+        if p < auto_threshold:
+            return PolicyDecision(
+                action=Action.PENDING,
+                reason=f"不健全表現の疑い（p={p:.2f}）",
+                p_malicious=p, backend=decision.backend, requires_review=True,
+                evidence=evidence,
+            )
+        if self.enforcement == "none":
+            return PolicyDecision(
+                action=Action.NOTIFY,
+                reason=f"不健全表現を検知（自動処分は無効 / p={p:.2f}）",
+                p_malicious=p, backend=decision.backend,
+                evidence=evidence + ["enforcement=none"],
+            )
+        if self.dry_run:
+            label = "タイムアウト" if self.enforcement == "timeout" else "BAN"
+            return PolicyDecision(
+                action=Action.NOTIFY,
+                reason=f"Dry Run: 不健全表現の自動{label}候補（p={p:.2f}）",
+                p_malicious=p, backend=decision.backend,
+                evidence=evidence + ["Dry Run モードのため通知のみ"],
+            )
+        if self.enforcement == "ban":
+            return PolicyDecision(
+                action=Action.BAN,
+                reason=f"不健全表現を検知（p={p:.2f} >= {auto_threshold:.2f}）→ BAN",
+                p_malicious=p, backend=decision.backend,
+                evidence=evidence,
+            )
+        return PolicyDecision(
+            action=Action.TIMEOUT,
+            reason=(
+                f"不健全表現を検知（p={p:.2f} >= {auto_threshold:.2f}）"
+                f"→ タイムアウト{self.timeout_minutes}分"
+            ),
+            p_malicious=p, backend=decision.backend,
+            evidence=evidence,
         )
 
     def graduate_check(self, state: MemberState) -> bool:
