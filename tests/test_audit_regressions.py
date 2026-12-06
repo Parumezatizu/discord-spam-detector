@@ -1050,7 +1050,9 @@ def test_policy_unhealthy_high_probability_auto_timeout(tmp_path: Path) -> None:
 def test_policy_unhealthy_mid_probability_goes_pending(tmp_path: Path) -> None:
     store = StateStore(tmp_path / "s.db")
     try:
-        pol = NewMemberPolicy(store, dry_run=False, unhealthy_threshold=0.30)
+        pol = NewMemberPolicy(
+            store, dry_run=False, unhealthy_threshold=0.30, unhealthy_auto_threshold=0.90
+        )
         d = pol.decide(
             user_hash="u", guild_hash="g",
             decision=BackendDecision(ok=True, p_malicious=0.0, p_unhealthy=0.32, backend="jev_free"),
@@ -1093,3 +1095,19 @@ def test_config_unhealthy_threshold(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     monkeypatch.setenv("UNHEALTHY_THRESHOLD", "0.5")
     s = load_settings(env_file=tmp_path / "missing.env")
     assert s.ban.unhealthy_threshold == pytest.approx(0.5)
+
+
+def test_unhealthy_question_covers_sensitive_and_abuse() -> None:
+    from spam_detector.jev import UNHEALTHY_QUESTION
+
+    text = json.dumps(UNHEALTHY_QUESTION, ensure_ascii=False)
+    for keyword in ("性的", "暴言", "侮辱", "脅迫", "ヘイト", "位置情報"):
+        assert keyword in text
+
+
+def test_default_unhealthy_thresholds_are_strict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ("UNHEALTHY_THRESHOLD", "UNHEALTHY_AUTO_THRESHOLD"):
+        monkeypatch.delenv(key, raising=False)
+    s = load_settings(env_file=tmp_path / "missing.env")
+    assert s.ban.unhealthy_threshold == pytest.approx(0.20)
+    assert s.ban.unhealthy_auto_threshold == pytest.approx(0.20)

@@ -73,8 +73,8 @@ class NewMemberPolicy:
         trusted_backends: frozenset[str] = BAN_CAPABLE_BACKENDS,
         enforcement: str = "timeout",
         timeout_minutes: int = 60,
-        unhealthy_threshold: float = 0.25,
-        unhealthy_auto_threshold: float = 0.90,
+        unhealthy_threshold: float = 0.20,
+        unhealthy_auto_threshold: float = 0.20,
     ) -> None:
         self.store = store
         self.watch_messages = watch_messages

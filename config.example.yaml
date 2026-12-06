@@ -50,8 +50,8 @@ ban:
   timeout_minutes: 60            # タイムアウト期間（1〜40320分）
   ban_p_threshold: 0.90         # 自動処分に必要な確率
   review_p_threshold: 0.50      # これ以上は管理者確認
-  unhealthy_threshold: 0.25     # 不健全表現として検知・保留にする下限
-  unhealthy_auto_threshold: 0.90 # 不健全表現を自動処分する下限
+  unhealthy_threshold: 0.20     # 不健全表現として検知・保留にする下限
+  unhealthy_auto_threshold: 0.20 # 不健全表現を自動処分する下限
   require_context_confirmation: true  # 文脈確認なしでは自動処分しない
   unban_command: "!unban"
   untimeout_command: "!untimeout"
