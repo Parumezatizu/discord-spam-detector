@@ -64,6 +64,9 @@ class NewMemberMonitor:
             unhealthy_threshold=settings.ban.unhealthy_threshold,
             unhealthy_auto_threshold=settings.ban.unhealthy_auto_threshold,
             categories=settings.detection.categories,
+            warning_mode=settings.warning.mode,
+            warning_delay_seconds=settings.warning.delay_seconds,
+            warning_ttl_seconds=settings.warning.ttl_seconds,
         )
         self.track_rejoins = settings.watch.track_rejoins
         self.pending_cooldown = settings.runtime.pending_cooldown_seconds
@@ -206,7 +209,9 @@ class NewMemberMonitor:
         )
 
         # 5) 状態更新
-        flagged = policy_decision.action in (Action.NOTIFY, Action.PENDING, Action.BAN, Action.TIMEOUT)
+        flagged = policy_decision.action in (
+            Action.NOTIFY, Action.PENDING, Action.BAN, Action.TIMEOUT, Action.WARN
+        )
         new_state = self.store.record_message(uh, gh, flagged=flagged, now=now)
 
         graduated = False

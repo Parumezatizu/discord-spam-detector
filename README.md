@@ -48,7 +48,7 @@ pip install -e ".[dev]"
 # 対話セットアップ（.env を自動作成・権限600。秘密情報は入力時に非表示）
 python -m spam_detector.cli setup
 
-# より細かく設定する場合（処分方法・タイムアウト分数・不健全閾値・Dry Run など）
+# より細かく設定する場合（警告ステージ・監視件数・処分方法・しきい値など）
 python -m spam_detector.cli setup --advanced
 
 # 既存の .env を手で編集する場合
@@ -96,6 +96,16 @@ python -m spam_detector.cli config show
 
 # タイムアウトを12時間に変更
 python -m spam_detector.cli config set TIMEOUT_MINUTES 720
+
+# 監視するメッセージ数を変更
+python -m spam_detector.cli config set WATCH_MESSAGES 100
+
+# 正常判定で監視終了する件数
+python -m spam_detector.cli config set GRADUATION_NORMAL_COUNT 100
+
+# 警告 → 3分待機 → 再検知でタイムアウト
+python -m spam_detector.cli config set WARNING_MODE warn
+python -m spam_detector.cli config set WARNING_DELAY_SECONDS 180
 
 # 判定カテゴリを sensitive と abuse だけにする
 python -m spam_detector.cli config set DETECTION_CATEGORIES sensitive,abuse
@@ -146,6 +156,13 @@ Go を使う場合は、Console 側で **Extra Usage を無効**にしてくだ�
   - `timeout`（既定）: Discord のタイムアウト。`TIMEOUT_MINUTES`（既定720分（12時間）、最大28日）
   - `ban`: Discord の BAN
   - `none`: 通知のみ
+- 警告ステージ（`WARNING_MODE=warn` が既定）:
+  - 初回検知で警告を送信
+  - `WARNING_DELAY_SECONDS`（既定180秒）の間、その利用者の処理を停止
+  - 待機後に再検知したらタイムアウト/BAN
+  - 警告文は `WARNING_MESSAGE` で変更可能。`{user}` `{reason}` `{delay}` `{timeout_minutes}` が使える
+  - `WARNING_DELIVERY=dm`（非公開）/ `channel`（チャンネルにメンション）/ `both`
+  - `WARNING_MODE=immediate` で従来の即時処分
 - 自動処分の条件（すべて満たす場合のみ）:
   1. 判定バックエンドが **Jev Free / Jev Go**（ローカル単独は不可）
   2. 次のいずれか:

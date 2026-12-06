@@ -31,6 +31,7 @@ class Action(str, Enum):
     PENDING = "pending"          # 管理者確認へ回す
     BAN = "ban"                  # 自動BAN（Dry Run なら通知のみ）
     TIMEOUT = "timeout"          # 自動タイムアウト（投稿禁止）
+    WARN = "warn"                # 警告を送り、待機後に再検知で処分
 
 
 @dataclass
@@ -76,6 +77,9 @@ class NewMemberPolicy:
         unhealthy_threshold: float = 0.25,
         unhealthy_auto_threshold: float = 0.25,
         categories: tuple[str, ...] = ("spam", "sensitive", "abuse"),
+        warning_mode: str = "warn",
+        warning_delay_seconds: int = 180,
+        warning_ttl_seconds: int = 86400,
     ) -> None:
         self.store = store
         self.watch_messages = watch_messages
@@ -93,6 +97,9 @@ class NewMemberPolicy:
         self.unhealthy_auto_threshold = max(0.0, min(1.0, unhealthy_auto_threshold))
         valid = ("spam", "sensitive", "abuse")
         self.categories = tuple(c for c in valid if c in set(categories))
+        self.warning_mode = warning_mode if warning_mode in ("immediate", "warn") else "warn"
+        self.warning_delay_seconds = max(0, int(warning_delay_seconds))
+        self.warning_ttl_seconds = max(0, int(warning_ttl_seconds))
 
     def threshold_for(self, backend_name: str) -> float:
         return self.thresholds.get(backend_name, 0.60)
@@ -108,6 +115,9 @@ class NewMemberPolicy:
             return False
         now = time.time() if now is None else now
         if state.timed_out_until is not None and state.timed_out_until > now:
+            return False
+        # 警告後の待機中は、その利用者の処理を一切止める。
+        if state.warning_until is not None and state.warning_until > now:
             return False
         return state.messages_seen < self.watch_messages
 
@@ -145,6 +155,13 @@ class NewMemberPolicy:
                 evidence=evidence + ["全バックエンドが利用不可"],
             )
 
+        if (
+            member_state is not None
+            and member_state.warning_until is not None
+            and member_state.warning_until > time.time()
+        ):
+            return PolicyDecision(action=Action.NONE, evidence=evidence)
+
         # センシティブ / 暴言はスパム確率とは独立に判定する。
         p_sensitive = decision.p_sensitive
         p_abuse = decision.p_abuse
@@ -158,7 +175,8 @@ class NewMemberPolicy:
             and p_abuse >= self.unhealthy_threshold
         ):
             return self._decide_unhealthy(
-                decision=decision, p=p_abuse, evidence=evidence, label="不健全（暴言・侮辱）"
+                decision=decision, p=p_abuse, evidence=evidence,
+                label="不健全（暴言・侮辱）", member_state=member_state,
             )
         if (
             "sensitive" in self.categories
@@ -166,7 +184,8 @@ class NewMemberPolicy:
             and p_sensitive >= self.unhealthy_threshold
         ):
             return self._decide_unhealthy(
-                decision=decision, p=p_sensitive, evidence=evidence, label="不健全（センシティブ）"
+                decision=decision, p=p_sensitive, evidence=evidence,
+                label="不健全（センシティブ）", member_state=member_state,
             )
 
         if "spam" not in self.categories:
@@ -221,6 +240,12 @@ class NewMemberPolicy:
                     p_malicious=p, backend=decision.backend,
                     evidence=evidence + ["Dry Run モードのため通知のみ"],
                 )
+            warn = self._warning_decision(
+                member_state=member_state, reason=f"スパムを検知（p={p:.2f}）",
+                p=p, backend=decision.backend, evidence=evidence,
+            )
+            if warn is not None:
+                return warn
             if self.enforcement == "ban":
                 return PolicyDecision(
                     action=Action.BAN,
@@ -252,6 +277,7 @@ class NewMemberPolicy:
         p: float,
         evidence: list[str],
         label: str = "不健全",
+        member_state: MemberState | None = None,
     ) -> PolicyDecision:
         """不健全表現の判定。高確率ならスパムと同じ処分経路に乗せる。"""
         evidence = evidence + [f"{label}（p={p:.2f}）"]
@@ -285,6 +311,12 @@ class NewMemberPolicy:
                 p_malicious=p, backend=decision.backend,
                 evidence=evidence + ["Dry Run モードのため通知のみ"],
             )
+        warn = self._warning_decision(
+            member_state=member_state, reason=f"{label}を検知（p={p:.2f}）",
+            p=p, backend=decision.backend, evidence=evidence,
+        )
+        if warn is not None:
+            return warn
         if self.enforcement == "ban":
             return PolicyDecision(
                 action=Action.BAN,
@@ -301,6 +333,40 @@ class NewMemberPolicy:
             p_malicious=p, backend=decision.backend,
             evidence=evidence,
         )
+
+    def _warning_decision(
+        self,
+        *,
+        member_state: MemberState | None,
+        reason: str,
+        p: float,
+        backend: str,
+        evidence: list[str],
+    ) -> PolicyDecision | None:
+        """警告ステージを返す。None なら通常の処分へ進む。"""
+        if self.warning_mode != "warn":
+            return None
+        now = time.time()
+        warned_at = member_state.warned_at if member_state is not None else None
+        until = member_state.warning_until if member_state is not None else None
+        if warned_at is None or until is None:
+            return PolicyDecision(
+                action=Action.WARN,
+                reason=f"{reason} → 警告（{self.warning_delay_seconds}秒後に再検知でタイムアウト）",
+                p_malicious=p, backend=backend,
+                evidence=evidence + [f"警告後{self.warning_delay_seconds}秒は処理停止"],
+            )
+        if now < until:
+            return PolicyDecision(action=Action.NONE, evidence=evidence)
+        if self.warning_ttl_seconds and now - until > self.warning_ttl_seconds:
+            # 警告から長時間経過している場合は、新しい警告として扱う
+            return PolicyDecision(
+                action=Action.WARN,
+                reason=f"{reason} → 再警告（{self.warning_delay_seconds}秒後に再検知でタイムアウト）",
+                p_malicious=p, backend=backend,
+                evidence=evidence + [f"警告後{self.warning_delay_seconds}秒は処理停止"],
+            )
+        return None
 
     def graduate_check(self, state: MemberState) -> bool:
         """graduation 条件（正常判定完了）を満たすか。"""

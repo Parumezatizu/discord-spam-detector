@@ -121,7 +121,7 @@ def test_policy_high_prob_dry_run_notifies(store: StateStore) -> None:
 
 
 def test_policy_high_prob_bans_when_enabled(store: StateStore) -> None:
-    pol = NewMemberPolicy(store, dry_run=False, enforcement="ban")
+    pol = NewMemberPolicy(store, dry_run=False, enforcement="ban", warning_mode="immediate")
     d = pol.decide(user_hash="u", guild_hash="g", decision=_decision(0.95), member_state=None, context_confirmed=True)
     assert d.action == Action.BAN
 

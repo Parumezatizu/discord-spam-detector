@@ -188,6 +188,25 @@ class BanSettings:
     unhealthy_auto_threshold: float = 0.25 # 不健全表現を自動処分する下限
 
 
+DEFAULT_WARNING_MESSAGE = (
+    "{user} 警告: 不健全な投稿を検知しました。\n"
+    "対象: {reason}\n"
+    "{delay}秒間は投稿の処理を停止します。"
+    "その後、再度検知した場合は{timeout_minutes}分のタイムアウトを行います。"
+)
+
+
+@dataclass(frozen=True)
+class WarningSettings:
+    """警告 → 待機 → 再検知でタイムアウトするステージ制御。"""
+    mode: str = "warn"                    # immediate / warn
+    delay_seconds: int = 180              # 警告後の待機秒数
+    delivery: str = "dm"                  # dm / channel / both
+    message: str = DEFAULT_WARNING_MESSAGE
+    ttl_seconds: int = 86400              # 警告状態を保持する秒数
+    fallback_channel: bool = False        # DM失敗時にチャンネルへ出す
+
+
 @dataclass(frozen=True)
 class AlertSettings:
     channel_id: int | None = None          # 管理者通知チャンネル
@@ -230,6 +249,7 @@ class Settings:
     watch: WatchSettings = field(default_factory=WatchSettings)
     ban: BanSettings = field(default_factory=BanSettings)
     detection: DetectionSettings = field(default_factory=DetectionSettings)
+    warning: WarningSettings = field(default_factory=WarningSettings)
     alert: AlertSettings = field(default_factory=AlertSettings)
     runtime: RuntimeSettings = field(default_factory=RuntimeSettings)
 
@@ -293,7 +313,13 @@ def load_settings(env_file: str | Path | None = None, yaml_path: str | Path | No
     )
     watch = WatchSettings(
         watch_messages=max(1, int(_env("WATCH_MESSAGES") or yget("watch", "watch_messages", WatchSettings.watch_messages))),
-        graduation_normal_count=int(yget("watch", "graduation_normal_count", WatchSettings.graduation_normal_count)),
+        graduation_normal_count=max(
+            1,
+            int(
+                _env("GRADUATION_NORMAL_COUNT")
+                or yget("watch", "graduation_normal_count", WatchSettings.graduation_normal_count)
+            ),
+        ),
         exclude_bot_messages=_as_bool(yget("watch", "exclude_bot_messages", True)),
         track_rejoins=_as_bool(yget("watch", "track_rejoins", True)),
         channel_ids=_ids_from(_env("WATCH_CHANNEL_IDS") or yget("watch", "channel_ids", "")),
@@ -351,6 +377,33 @@ def load_settings(env_file: str | Path | None = None, yaml_path: str | Path | No
             _env("DETECTION_CATEGORIES") or yget("detection", "categories", None)
         )
     )
+    warning_mode = str(
+        _env("WARNING_MODE") or yget("warning", "mode", WarningSettings.mode)
+    ).strip().lower()
+    if warning_mode not in ("immediate", "warn"):
+        warning_mode = "warn"
+    warning_delivery = str(
+        _env("WARNING_DELIVERY") or yget("warning", "delivery", WarningSettings.delivery)
+    ).strip().lower()
+    if warning_delivery not in ("dm", "channel", "both"):
+        warning_delivery = "dm"
+    warning = WarningSettings(
+        mode=warning_mode,
+        delay_seconds=max(
+            0,
+            int(_env("WARNING_DELAY_SECONDS") or yget("warning", "delay_seconds", WarningSettings.delay_seconds)),
+        ),
+        delivery=warning_delivery,
+        message=str(_env("WARNING_MESSAGE") or yget("warning", "message", DEFAULT_WARNING_MESSAGE)),
+        ttl_seconds=max(
+            0,
+            int(_env("WARNING_TTL_SECONDS") or yget("warning", "ttl_seconds", WarningSettings.ttl_seconds)),
+        ),
+        fallback_channel=_as_bool(
+            _env("WARNING_FALLBACK_CHANNEL"),
+            _as_bool(yget("warning", "fallback_channel", WarningSettings.fallback_channel)),
+        ),
+    )
     runtime = RuntimeSettings(
         max_inflight=max(1, int(_env("MAX_INFLIGHT") or yget("runtime", "max_inflight", RuntimeSettings.max_inflight))),
         alert_cooldown_seconds=max(0, int(_env("ALERT_COOLDOWN_SECONDS") or yget("runtime", "alert_cooldown_seconds", RuntimeSettings.alert_cooldown_seconds))),
@@ -368,6 +421,7 @@ def load_settings(env_file: str | Path | None = None, yaml_path: str | Path | No
         watch=watch,
         ban=ban,
         detection=detection,
+        warning=warning,
         alert=alert,
         runtime=runtime,
     )

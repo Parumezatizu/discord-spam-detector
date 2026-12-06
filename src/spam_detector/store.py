@@ -35,7 +35,7 @@ _SALT: str = os.environ.get("HASH_SALT", _DEFAULT_SALT)
 _MEMBER_COLUMNS: tuple[str, ...] = (
     "user_hash", "guild_hash", "joined_ts", "messages_seen", "normal_count",
     "flagged_count", "graduated", "rejoin_count", "last_seen_ts", "banned", "ban_ts",
-    "timed_out_until",
+    "timed_out_until", "warned_at", "warning_until", "warning_reason", "warning_category",
 )
 
 
@@ -69,6 +69,10 @@ class MemberState:
     banned: bool = False
     ban_ts: float | None = None
     timed_out_until: float | None = None
+    warned_at: float | None = None
+    warning_until: float | None = None
+    warning_reason: str | None = None
+    warning_category: str | None = None
 
 
 class StateStore:
@@ -128,6 +132,10 @@ class StateStore:
                 banned INTEGER NOT NULL DEFAULT 0,
                 ban_ts REAL,
                 timed_out_until REAL,
+                warned_at REAL,
+                warning_until REAL,
+                warning_reason TEXT,
+                warning_category TEXT,
                 PRIMARY KEY (user_hash, guild_hash)
             );
             CREATE TABLE IF NOT EXISTS backend_health (
@@ -172,6 +180,10 @@ class StateStore:
             """
         )
         self._ensure_column("members", "timed_out_until", "REAL")
+        self._ensure_column("members", "warned_at", "REAL")
+        self._ensure_column("members", "warning_until", "REAL")
+        self._ensure_column("members", "warning_reason", "TEXT")
+        self._ensure_column("members", "warning_category", "TEXT")
         self._ensure_column("ban_log", "action", "TEXT NOT NULL DEFAULT 'ban'")
         self._ensure_column("ban_log", "until", "REAL")
         self._conn.commit()
@@ -203,7 +215,8 @@ class StateStore:
             row = self._conn.execute(
                 "SELECT user_hash, guild_hash, joined_ts, messages_seen, normal_count, "
                 "flagged_count, graduated, rejoin_count, last_seen_ts, banned, ban_ts, "
-                "timed_out_until FROM members WHERE user_hash=? AND guild_hash=?",
+                "timed_out_until, warned_at, warning_until, warning_reason, warning_category "
+                "FROM members WHERE user_hash=? AND guild_hash=?",
                 (user_hash, guild_hash),
             ).fetchone()
         return self._row_to_member(row) if row else None
@@ -212,18 +225,22 @@ class StateStore:
         with self._lock:
             self._conn.execute(
                 """INSERT INTO members (user_hash, guild_hash, joined_ts, messages_seen, normal_count,
-                   flagged_count, graduated, rejoin_count, last_seen_ts, banned, ban_ts, timed_out_until)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                   flagged_count, graduated, rejoin_count, last_seen_ts, banned, ban_ts,
+                   timed_out_until, warned_at, warning_until, warning_reason, warning_category)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(user_hash, guild_hash) DO UPDATE SET
                    joined_ts=excluded.joined_ts,
                    messages_seen=excluded.messages_seen, normal_count=excluded.normal_count,
                    flagged_count=excluded.flagged_count, graduated=excluded.graduated,
                    rejoin_count=excluded.rejoin_count, last_seen_ts=excluded.last_seen_ts,
                    banned=excluded.banned, ban_ts=excluded.ban_ts,
-                   timed_out_until=excluded.timed_out_until""",
+                   timed_out_until=excluded.timed_out_until,
+                   warned_at=excluded.warned_at, warning_until=excluded.warning_until,
+                   warning_reason=excluded.warning_reason, warning_category=excluded.warning_category""",
                 (state.user_hash, state.guild_hash, state.joined_ts, state.messages_seen,
                  state.normal_count, state.flagged_count, int(state.graduated), state.rejoin_count,
-                 state.last_seen_ts, int(state.banned), state.ban_ts, state.timed_out_until),
+                 state.last_seen_ts, int(state.banned), state.ban_ts, state.timed_out_until,
+                 state.warned_at, state.warning_until, state.warning_reason, state.warning_category),
             )
             self._conn.commit()
 
@@ -292,10 +309,38 @@ class StateStore:
             )
             self._conn.commit()
 
+    def mark_warned(
+        self,
+        user_hash: str,
+        guild_hash: str,
+        until: float,
+        reason: str,
+        category: str = "",
+        now: float | None = None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE members SET warned_at=?, warning_until=?, warning_reason=?, "
+                "warning_category=? WHERE user_hash=? AND guild_hash=?",
+                (now or time.time(), until, reason, category, user_hash, guild_hash),
+            )
+            self._conn.commit()
+
+    def clear_warning(self, user_hash: str, guild_hash: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE members SET warned_at=NULL, warning_until=NULL, warning_reason=NULL, "
+                "warning_category=NULL WHERE user_hash=? AND guild_hash=? AND warned_at IS NOT NULL",
+                (user_hash, guild_hash),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
     def mark_banned(self, user_hash: str, guild_hash: str, now: float | None = None) -> None:
         with self._lock:
             self._conn.execute(
-                "UPDATE members SET banned=1, ban_ts=?, timed_out_until=NULL "
+                "UPDATE members SET banned=1, ban_ts=?, timed_out_until=NULL, "
+                "warned_at=NULL, warning_until=NULL, warning_reason=NULL, warning_category=NULL "
                 "WHERE user_hash=? AND guild_hash=?",
                 (now or time.time(), user_hash, guild_hash),
             )
@@ -306,7 +351,9 @@ class StateStore:
     ) -> None:
         with self._lock:
             self._conn.execute(
-                "UPDATE members SET timed_out_until=? WHERE user_hash=? AND guild_hash=?",
+                "UPDATE members SET timed_out_until=?, warned_at=NULL, warning_until=NULL, "
+                "warning_reason=NULL, warning_category=NULL "
+                "WHERE user_hash=? AND guild_hash=?",
                 (until, user_hash, guild_hash),
             )
             self._conn.commit()
@@ -314,7 +361,8 @@ class StateStore:
     def release_timeout(self, user_hash: str, guild_hash: str) -> bool:
         with self._lock:
             cur = self._conn.execute(
-                "UPDATE members SET timed_out_until=NULL "
+                "UPDATE members SET timed_out_until=NULL, warned_at=NULL, warning_until=NULL, "
+                "warning_reason=NULL, warning_category=NULL "
                 "WHERE user_hash=? AND guild_hash=? AND timed_out_until IS NOT NULL",
                 (user_hash, guild_hash),
             )
@@ -327,6 +375,7 @@ class StateStore:
         with self._lock:
             cur = self._conn.execute(
                 """UPDATE members SET banned=0, ban_ts=NULL, timed_out_until=NULL,
+                   warned_at=NULL, warning_until=NULL, warning_reason=NULL, warning_category=NULL,
                    rejoin_count=rejoin_count+1,
                    messages_seen=0, normal_count=0, flagged_count=0, graduated=0
                    WHERE user_hash=? AND guild_hash=? AND banned=1""",

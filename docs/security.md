@@ -51,6 +51,8 @@
 - 管理者コマンド `!untimeout` は `Moderate Members` または `Administrator` を持つユーザーのみ実行可能
 - BOT のロールは通知チャンネルと監視チャンネルに限定し、`Administrator` は付与しない
 - 処分理由は本文や生IDを含めない（`spam-detector: <理由>` のみ）
+- 警告ステージ（`WARNING_MODE=warn`）は、初回検知で警告を送り、`WARNING_DELAY_SECONDS` の間はその利用者の処理を停止する。再検知でタイムアウト/BAN
+- 警告は既定で DM（非公開）。`WARNING_DELIVERY=channel` にする場合は、警告文に本文を入れず、カテゴリ・理由・待機時間だけを含める
 
 ## 外部 API・公式クライアント要件
 

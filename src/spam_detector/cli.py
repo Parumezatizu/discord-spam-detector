@@ -98,7 +98,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
         alert_channel = os.environ.get("ALERT_CHANNEL_ID", "").strip() or current.get("ALERT_CHANNEL_ID", "")
         alert_map = os.environ.get("ALERT_CHANNEL_MAP", "").strip() or current.get("ALERT_CHANNEL_MAP", "")
         watch_channels = os.environ.get("WATCH_CHANNEL_IDS", "").strip() or current.get("WATCH_CHANNEL_IDS", "")
+        watch_messages = os.environ.get("WATCH_MESSAGES", "").strip() or current.get("WATCH_MESSAGES", "100")
+        graduation_count = os.environ.get("GRADUATION_NORMAL_COUNT", "").strip() or current.get("GRADUATION_NORMAL_COUNT", "100")
         categories = os.environ.get("DETECTION_CATEGORIES", "").strip() or current.get("DETECTION_CATEGORIES", "spam,sensitive,abuse")
+        warning_mode = os.environ.get("WARNING_MODE", "").strip() or current.get("WARNING_MODE", "warn")
+        warning_delay = os.environ.get("WARNING_DELAY_SECONDS", "").strip() or current.get("WARNING_DELAY_SECONDS", "180")
+        warning_delivery = os.environ.get("WARNING_DELIVERY", "").strip() or current.get("WARNING_DELIVERY", "dm")
         enforcement = os.environ.get("ENFORCEMENT", "").strip() or current.get("ENFORCEMENT", "timeout")
         timeout_minutes = os.environ.get("TIMEOUT_MINUTES", "").strip() or current.get("TIMEOUT_MINUTES", "720")
         unhealthy_threshold = os.environ.get("UNHEALTHY_THRESHOLD", "").strip() or current.get("UNHEALTHY_THRESHOLD", "0.25")
@@ -121,11 +126,22 @@ def cmd_setup(args: argparse.Namespace) -> int:
             "判定カテゴリ（spam,sensitive,abuse / カンマ区切り / none）",
             current.get("DETECTION_CATEGORIES", "spam,sensitive,abuse"),
         )
+        watch_messages = _ask(
+            "参加後に監視するメッセージ数",
+            current.get("WATCH_MESSAGES", "100"),
+        )
+        graduation_count = _ask(
+            "正常判定で監視除外する件数",
+            current.get("GRADUATION_NORMAL_COUNT", "100"),
+        )
         if args.advanced:
             enforcement = _ask("自動処分 (timeout/ban/none)", current.get("ENFORCEMENT", "timeout"))
             timeout_minutes = _ask("タイムアウト分数", current.get("TIMEOUT_MINUTES", "720"))
             unhealthy_threshold = _ask("不健全として検知する確率", current.get("UNHEALTHY_THRESHOLD", "0.25"))
             unhealthy_auto = _ask("不健全で自動処分する確率", current.get("UNHEALTHY_AUTO_THRESHOLD", "0.25"))
+            warning_mode = _ask("処分前の警告 (warn/immediate)", current.get("WARNING_MODE", "warn"))
+            warning_delay = _ask("警告後の待機秒数", current.get("WARNING_DELAY_SECONDS", "180"))
+            warning_delivery = _ask("警告の送信先 (dm/channel/both)", current.get("WARNING_DELIVERY", "dm"))
             dry_run = "true" if _ask("Dry Run のままにする (y/n)", "y").lower().startswith("y") else "false"
         else:
             # 単純セットアップでは安全側の既定値を使う
@@ -133,6 +149,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
             timeout_minutes = current.get("TIMEOUT_MINUTES", "720")
             unhealthy_threshold = current.get("UNHEALTHY_THRESHOLD", "0.25")
             unhealthy_auto = current.get("UNHEALTHY_AUTO_THRESHOLD", "0.25")
+            warning_mode = current.get("WARNING_MODE", "warn")
+            warning_delay = current.get("WARNING_DELAY_SECONDS", "180")
+            warning_delivery = current.get("WARNING_DELIVERY", "dm")
             dry_run = current.get("BAN_DRY_RUN", "true")
 
     if not token:
@@ -152,6 +171,20 @@ def cmd_setup(args: argparse.Namespace) -> int:
         timeout_minutes = str(max(1, min(40320, int(timeout_minutes))))
     except ValueError:
         timeout_minutes = "720"
+    try:
+        watch_messages = str(max(1, int(watch_messages)))
+    except ValueError:
+        watch_messages = "100"
+    try:
+        graduation_count = str(max(1, int(graduation_count)))
+    except ValueError:
+        graduation_count = "100"
+    try:
+        warning_delay = str(max(0, int(warning_delay)))
+    except ValueError:
+        warning_delay = "180"
+    warning_mode = warning_mode if warning_mode in ("warn", "immediate") else "warn"
+    warning_delivery = warning_delivery if warning_delivery in ("dm", "channel", "both") else "dm"
     try:
         unhealthy_threshold = str(max(0.0, min(1.0, float(unhealthy_threshold))))
     except ValueError:
@@ -174,7 +207,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
     updates["ALERT_CHANNEL_ID"] = alert_channel
     updates["ALERT_CHANNEL_MAP"] = alert_map
     updates["WATCH_CHANNEL_IDS"] = watch_channels
+    updates["WATCH_MESSAGES"] = watch_messages
+    updates["GRADUATION_NORMAL_COUNT"] = graduation_count
     updates["DETECTION_CATEGORIES"] = categories
+    updates["WARNING_MODE"] = warning_mode
+    updates["WARNING_DELAY_SECONDS"] = warning_delay
+    updates["WARNING_DELIVERY"] = warning_delivery
     updates["ENFORCEMENT"] = enforcement
     updates["TIMEOUT_MINUTES"] = timeout_minutes
     updates["UNHEALTHY_THRESHOLD"] = unhealthy_threshold
@@ -188,7 +226,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
         return 1
 
     print(f"[OK] {env_path} を更新しました（権限600）。値は表示しません。")
-    print(f"  判定カテゴリ: {categories} / 自動処分: {enforcement} / タイムアウト: {timeout_minutes}分 / Dry Run: {dry_run}")
+    print(
+        f"  判定カテゴリ: {categories} / 監視: {watch_messages}件 / "
+        f"警告: {warning_mode} {warning_delay}秒 ({warning_delivery}) / "
+        f"自動処分: {enforcement} / タイムアウト: {timeout_minutes}分 / Dry Run: {dry_run}"
+    )
     print("次の手順:")
     print("  python -m spam_detector.cli selfcheck")
     print("  python -m spam_detector.cli run")
@@ -213,6 +255,13 @@ _PUBLIC_CONFIG_KEYS = {
     "BAN_P_THRESHOLD": lambda s: s.ban.ban_p_threshold,
     "REVIEW_P_THRESHOLD": lambda s: s.ban.review_p_threshold,
     "WATCH_MESSAGES": lambda s: s.watch.watch_messages,
+    "GRADUATION_NORMAL_COUNT": lambda s: s.watch.graduation_normal_count,
+    "WARNING_MODE": lambda s: s.warning.mode,
+    "WARNING_DELAY_SECONDS": lambda s: s.warning.delay_seconds,
+    "WARNING_DELIVERY": lambda s: s.warning.delivery,
+    "WARNING_TTL_SECONDS": lambda s: s.warning.ttl_seconds,
+    "WARNING_MESSAGE": lambda s: s.warning.message,
+    "WARNING_FALLBACK_CHANNEL": lambda s: s.warning.fallback_channel,
     "WATCH_CHANNEL_IDS": lambda s: list(s.watch.channel_ids),
     "EXCLUDE_ROLE_IDS": lambda s: list(s.watch.exclude_role_ids),
     "WATCH_GUILD_IDS": lambda s: list(s.watch.guild_ids),
@@ -267,6 +316,12 @@ def cmd_config(args: argparse.Namespace) -> int:
                 return 1
         if key == "ENFORCEMENT" and args.value.lower() not in ("timeout", "ban", "none"):
             print("[NG] ENFORCEMENT は timeout / ban / none です。", file=sys.stderr)
+            return 1
+        if key == "WARNING_MODE" and args.value.lower() not in ("warn", "immediate"):
+            print("[NG] WARNING_MODE は warn / immediate です。", file=sys.stderr)
+            return 1
+        if key == "WARNING_DELIVERY" and args.value.lower() not in ("dm", "channel", "both"):
+            print("[NG] WARNING_DELIVERY は dm / channel / both です。", file=sys.stderr)
             return 1
         old = _read_env_values(env_path).get(key)
         try:

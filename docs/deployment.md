@@ -94,6 +94,8 @@ journalctl -u discord-spam-detector -f
 - **RAM 目安**: BOT本体のみ約45MB（アイドル実測）、ローカル推論込みで約2.7GB（`MemoryMax=4G` を推奨）
 - **Go を使う場合**: Console の **Extra Usage を無効**にし、`GO_ENABLED=true` と `GO_BUDGET_USD` を設定する。BOT は利用枠が取得できない場合 Go を使わない（fail-closed）
 - **Jev Free の可用性**: 期間限定提供であり、公式には OpenCode 外からの無料対話モデル利用が制限されている。403 が続く場合は Go かローカルへ切り替える
+- **警告ステージ**: `WARNING_MODE=warn`（既定）なら、初回検知で警告 → `WARNING_DELAY_SECONDS` 待機 → 再検知でタイムアウト。`immediate` で即時処分
+- **監視件数**: `WATCH_MESSAGES`（既定100）、`GRADUATION_NORMAL_COUNT`（既定100）で変更可能
 - **自動処分**: 既定は Dry Run（`BAN_DRY_RUN=true`）。`false` にしても、Jev の高確率 + 文脈確認が揃わなければ処分しない。ローカル単独では処分しない
 - **処分方法**: `ENFORCEMENT=timeout`（既定、`TIMEOUT_MINUTES` 分の投稿禁止）/ `ban` / `none`
 - **タイムアウト解除**: 管理者が `!untimeout <ユーザーID>`（`Moderate Members` または `Administrator`）

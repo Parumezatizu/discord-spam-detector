@@ -47,6 +47,14 @@ watch:
   exclude_role_ids: []          # 空 = 除外なし
   guild_ids: []                 # 空 = 全ギルド
 
+warning:
+  mode: warn                    # warn / immediate
+  delay_seconds: 180            # 警告後の待機秒数（処理停止）
+  delivery: dm                  # dm / channel / both
+  ttl_seconds: 86400            # 警告状態の保持秒数
+  fallback_channel: false       # DM失敗時にチャンネルへ出す
+  message: "{user} 警告: 不健全な投稿を検知しました。対象: {reason} {delay}秒後に再検知した場合はタイムアウトします。"
+
 ban:
   dry_run: true                 # 既定: 自動処分しない（通知のみ）
   enforcement: timeout           # timeout / ban / none

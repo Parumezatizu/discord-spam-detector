@@ -267,6 +267,26 @@ class SpamBot(discord.Client):
         gh = hash_id(message.guild.id)
         enforced_action: str | None = None
         timeout_until: float | None = None
+        warning_until: float | None = None
+
+        if result.action == Action.WARN:
+            warning_until = await self._send_warning(message, result)
+            if warning_until is not None:
+                self.store.mark_warned(
+                    uh, gh, warning_until, result.policy.reason,
+                    category=result.policy.reason, now=time.time(),
+                )
+                enforced_action = "warn"
+            else:
+                self.store.log_pending(
+                    uh, gh,
+                    f"警告送信失敗: {result.policy.reason}",
+                    result.policy.p_malicious, result.policy.backend,
+                    cooldown_seconds=self.settings.runtime.pending_cooldown_seconds,
+                )
+                result.action = Action.PENDING
+                result.policy.action = Action.PENDING
+                result.policy.reason = f"警告送信失敗（要確認）: {result.policy.reason}"
 
         if result.action in (Action.BAN, Action.TIMEOUT):
             uid = message.author.id
@@ -315,6 +335,7 @@ class SpamBot(discord.Client):
             "action": result.action.value,
             "enforced_action": enforced_action,
             "timeout_until": timeout_until,
+            "warning_until": warning_until,
             "reason": result.policy.reason,
             "p_malicious": round(result.policy.p_malicious, 4) if result.policy.p_malicious is not None else None,
             "backend": result.policy.backend,
@@ -326,9 +347,11 @@ class SpamBot(discord.Client):
             "ban_executed": enforced_action == "ban",
         })
 
-        if result.action in (Action.NOTIFY, Action.PENDING, Action.BAN, Action.TIMEOUT):
+        if result.action in (
+            Action.NOTIFY, Action.PENDING, Action.BAN, Action.TIMEOUT, Action.WARN
+        ):
             if not self._should_alert(
-                message.author.id, force=result.action in (Action.BAN, Action.TIMEOUT)
+                message.author.id, force=result.action in (Action.BAN, Action.TIMEOUT, Action.WARN)
             ):
                 return
             from .detector import Detection  # 互換のため既存 alerts を使用
@@ -364,6 +387,51 @@ class SpamBot(discord.Client):
             cutoff = now - max(cooldown, 60) * 10
             self._last_alert = {k: v for k, v in self._last_alert.items() if v >= cutoff}
         return True
+
+    async def _send_warning(
+        self, message: discord.Message, result: MonitorResult
+    ) -> float | None:
+        """警告を送信し、待機終了時刻を返す。送信できなければ None。"""
+        delay = max(0, self.settings.warning.delay_seconds)
+        until = time.time() + delay
+        values = {
+            "user": message.author.mention,
+            "reason": result.policy.reason,
+            "delay": str(delay),
+            "timeout_minutes": str(self.settings.ban.timeout_minutes),
+            "category": result.policy.reason,
+            "p": f"{result.policy.p_malicious:.2f}" if result.policy.p_malicious is not None else "-",
+        }
+        template = self.settings.warning.message or ""
+        try:
+            text = template.format_map(values)
+        except (KeyError, ValueError):
+            text = (
+                f"{message.author.mention} 警告: 不健全な投稿を検知しました。"
+                f"\n対象: {result.policy.reason}\n"
+                f"{delay}秒後に再検知した場合はタイムアウトします。"
+            )
+
+        delivery = self.settings.warning.delivery
+        sent = False
+        if delivery in ("dm", "both"):
+            try:
+                await message.author.send(text)
+                sent = True
+            except discord.Forbidden:
+                logger.warning("警告DMを送信できません（DMが閉じています）")
+            except Exception as exc:
+                logger.warning("警告DMの送信に失敗しました: %s", type(exc).__name__)
+        if delivery in ("channel", "both") or (not sent and self.settings.warning.fallback_channel):
+            try:
+                await message.channel.send(
+                    text,
+                    allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+                )
+                sent = True
+            except Exception as exc:
+                logger.warning("警告メッセージの送信に失敗しました: %s", type(exc).__name__)
+        return until if sent else None
 
     async def _enforce_member(
         self, message: discord.Message, result: MonitorResult
@@ -438,6 +506,7 @@ class SpamBot(discord.Client):
             await message.channel.send("BAN 解除に失敗しました。ログを確認してください。")
             return
 
+        self.store.clear_warning(hash_id(target_id), hash_id(guild.id))
         ok = self.store.unban(hash_id(target_id), hash_id(guild.id))
         if ok:
             await message.channel.send("BANを解除し、監視を再開しました。")
@@ -491,9 +560,11 @@ class SpamBot(discord.Client):
                 await message.channel.send("タイムアウト解除に失敗しました。ログを確認してください。")
                 return
 
-        ok = self.store.release_timeout(hash_id(target_id), hash_id(guild.id))
+        timeout_ok = self.store.release_timeout(hash_id(target_id), hash_id(guild.id))
+        warning_ok = self.store.clear_warning(hash_id(target_id), hash_id(guild.id))
+        ok = timeout_ok or warning_ok
         if ok:
-            await message.channel.send("タイムアウトを解除し、監視を継続します。")
+            await message.channel.send("タイムアウト／警告を解除し、監視を継続します。")
             logger.info("タイムアウト解除実行（実行者・対象はハッシュのみ記録）")
         elif member is None:
             await message.channel.send("Discord 上にメンバーが見つからず、タイムアウト記録もありません。")

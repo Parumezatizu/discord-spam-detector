@@ -67,7 +67,7 @@ def test_policy_local_never_bans_even_with_context(tmp_path: Path) -> None:
 def test_policy_trusted_backend_requires_context(tmp_path: Path) -> None:
     store = StateStore(tmp_path / "s.db")
     try:
-        pol = NewMemberPolicy(store, dry_run=False, require_context_confirmation=True, enforcement="ban")
+        pol = NewMemberPolicy(store, dry_run=False, require_context_confirmation=True, enforcement="ban", warning_mode="immediate")
         d = pol.decide(user_hash="u", guild_hash="g", decision=_decision(0.95), member_state=None)
         assert d.action == Action.PENDING
         d2 = pol.decide(
@@ -99,6 +99,7 @@ def test_policy_uses_configured_thresholds(tmp_path: Path) -> None:
         pol = NewMemberPolicy(
             store, dry_run=False, require_context_confirmation=False,
             thresholds={"jev_free": 0.8}, ban_p_threshold=0.95, enforcement="ban",
+            warning_mode="immediate",
         )
         # 0.85 は検知閾値以上だが BAN 閾値未満 → 保留
         d = pol.decide(user_hash="u", guild_hash="g", decision=_decision(0.85), member_state=None)
@@ -819,7 +820,9 @@ def test_config_empty_env_values_fall_back(tmp_path: Path, monkeypatch: pytest.M
 def test_policy_default_enforcement_is_timeout(tmp_path: Path) -> None:
     store = StateStore(tmp_path / "s.db")
     try:
-        pol = NewMemberPolicy(store, dry_run=False, require_context_confirmation=False)
+        pol = NewMemberPolicy(
+            store, dry_run=False, require_context_confirmation=False, warning_mode="immediate"
+        )
         d = pol.decide(
             user_hash="u", guild_hash="g", decision=_decision(0.99),
             member_state=None, context_confirmed=True,
@@ -960,7 +963,7 @@ def test_setup_interactive_writes_env_without_printing_secrets(
     env_path = tmp_path / ".env"
     secrets = iter(["dummy-discord-token", "dummy-opencode-key"])
     monkeypatch.setattr("getpass.getpass", lambda prompt="": next(secrets))
-    inputs = iter(["123456789", "111:222", "333", "spam,sensitive,abuse"])
+    inputs = iter(["123456789", "111:222", "333", "spam,sensitive,abuse", "100", "100"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
     rc = cmd_setup(SimpleNamespace(env_file=str(env_path), advanced=False, non_interactive=False))
     captured = capsys.readouterr()
@@ -974,6 +977,8 @@ def test_setup_interactive_writes_env_without_printing_secrets(
     assert "ALERT_CHANNEL_MAP=111:222" in text
     assert "WATCH_CHANNEL_IDS=333" in text
     assert "DETECTION_CATEGORIES=spam,sensitive,abuse" in text
+    assert "WATCH_MESSAGES=100" in text
+    assert "GRADUATION_NORMAL_COUNT=100" in text
     assert "ENFORCEMENT=timeout" in text
     assert "dummy-discord-token" not in captured.out + captured.err
     assert "dummy-opencode-key" not in captured.out + captured.err
@@ -1036,7 +1041,7 @@ def test_policy_unhealthy_high_probability_auto_timeout(tmp_path: Path) -> None:
     try:
         pol = NewMemberPolicy(
             store, dry_run=False, require_context_confirmation=True,
-            enforcement="timeout", unhealthy_threshold=0.30,
+            enforcement="timeout", unhealthy_threshold=0.30, warning_mode="immediate",
         )
         d = pol.decide(
             user_hash="u", guild_hash="g",
@@ -1157,6 +1162,7 @@ def test_policy_abuse_only_ignores_spam_probability(tmp_path: Path) -> None:
         pol = NewMemberPolicy(
             store, dry_run=False, require_context_confirmation=False,
             categories=("abuse",), unhealthy_threshold=0.2, unhealthy_auto_threshold=0.2,
+            warning_mode="immediate",
         )
         d = pol.decide(
             user_hash="u", guild_hash="g",
@@ -1177,6 +1183,7 @@ def test_policy_sensitive_only_ignores_spam_probability(tmp_path: Path) -> None:
         pol = NewMemberPolicy(
             store, dry_run=False, require_context_confirmation=False,
             categories=("sensitive",), unhealthy_threshold=0.2, unhealthy_auto_threshold=0.2,
+            warning_mode="immediate",
         )
         d = pol.decide(
             user_hash="u", guild_hash="g",
@@ -1282,3 +1289,128 @@ def test_unhealthy_conversation_sample_is_anonymized() -> None:
     assert cv06["label"] == "unhealthy"
     assert "AとB" in cv06["text"]
     assert cv06["text"].count(":") >= 7
+
+
+# --- 警告 → 待機 → 再検知でタイムアウト ---
+
+def test_policy_warn_then_timeout(tmp_path: Path) -> None:
+    from spam_detector.store import MemberState
+
+    store = StateStore(tmp_path / "s.db")
+    try:
+        pol = NewMemberPolicy(
+            store, dry_run=False, require_context_confirmation=False,
+            enforcement="timeout", warning_mode="warn", warning_delay_seconds=180,
+        )
+        first = pol.decide(
+            user_hash="u", guild_hash="g",
+            decision=BackendDecision(ok=True, p_abuse=0.9, backend="jev_free"),
+            member_state=None,
+        )
+        assert first.action == Action.WARN
+        now = time.time()
+        active = MemberState(
+            user_hash="u", guild_hash="g", joined_ts=now,
+            warned_at=now, warning_until=now + 180,
+        )
+        assert not pol.should_watch(active)
+        during = pol.decide(
+            user_hash="u", guild_hash="g",
+            decision=BackendDecision(ok=True, p_abuse=0.9, backend="jev_free"),
+            member_state=active,
+        )
+        assert during.action == Action.NONE
+        expired = MemberState(
+            user_hash="u", guild_hash="g", joined_ts=now,
+            warned_at=now - 200, warning_until=now - 20,
+        )
+        second = pol.decide(
+            user_hash="u", guild_hash="g",
+            decision=BackendDecision(ok=True, p_abuse=0.9, backend="jev_free"),
+            member_state=expired,
+        )
+        assert second.action == Action.TIMEOUT
+    finally:
+        store.close()
+
+
+def test_bot_warning_sends_and_marks_state(tmp_path: Path) -> None:
+    from spam_detector.bot import SpamBot
+
+    settings = _bot_settings(tmp_path, ban=BanSettings(dry_run=False))
+    bot = SpamBot(settings)
+    uh, gh = hash_id(42), hash_id(99)
+    bot.store.record_join(uh, gh)
+    bot.monitor.analyze_message = AsyncMock(return_value=MonitorResult(
+        action=Action.WARN,
+        policy=PolicyDecision(
+            action=Action.WARN, reason="不健全（暴言・侮辱）を検知（p=0.90）",
+            p_malicious=0.9, backend="jev_free",
+        ),
+    ))
+    bot._send_warning = AsyncMock(return_value=time.time() + 180)
+    bot._enforce_member = AsyncMock()
+    bot.alerts.send = AsyncMock(return_value=True)
+    try:
+        asyncio.run(bot._handle(_message("spam"), "spam"))
+        bot._enforce_member.assert_not_awaited()
+        st = bot.store.get_member(uh, gh)
+        assert st is not None and st.warning_until is not None
+        assert st.warning_until > time.time()
+    finally:
+        asyncio.run(bot.close())
+
+
+def test_warning_message_contains_reason(tmp_path: Path) -> None:
+    from spam_detector.bot import SpamBot
+
+    bot = SpamBot(_bot_settings(tmp_path, ban=BanSettings(dry_run=False)))
+    msg = _message("spam")
+    msg.author.mention = "<@42>"
+    msg.author.send = AsyncMock()
+    msg.channel.send = AsyncMock()
+    result = MonitorResult(
+        action=Action.WARN,
+        policy=PolicyDecision(action=Action.WARN, reason="不健全（暴言・侮辱）を検知（p=0.90）"),
+    )
+    try:
+        until = asyncio.run(bot._send_warning(msg, result))
+        assert until is not None
+        sent = msg.author.send.await_args.args[0]
+        assert "不健全" in sent and "<@42>" in sent
+        assert "180" in sent
+    finally:
+        asyncio.run(bot.close())
+
+
+def test_config_warning_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for key in ("WARNING_MODE", "WARNING_DELAY_SECONDS", "WARNING_DELIVERY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("WARNING_MODE", "warn")
+    monkeypatch.setenv("WARNING_DELAY_SECONDS", "180")
+    monkeypatch.setenv("WARNING_DELIVERY", "dm")
+    s = load_settings(env_file=tmp_path / "missing.env")
+    assert s.warning.mode == "warn"
+    assert s.warning.delay_seconds == 180
+    assert s.warning.delivery == "dm"
+
+
+def test_config_watch_messages_and_warning_stage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for key in (
+        "WATCH_MESSAGES", "GRADUATION_NORMAL_COUNT", "WARNING_MODE",
+        "WARNING_DELAY_SECONDS", "WARNING_DELIVERY",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("WATCH_MESSAGES", "25")
+    monkeypatch.setenv("GRADUATION_NORMAL_COUNT", "20")
+    monkeypatch.setenv("WARNING_MODE", "warn")
+    monkeypatch.setenv("WARNING_DELAY_SECONDS", "90")
+    monkeypatch.setenv("WARNING_DELIVERY", "channel")
+    s = load_settings(env_file=tmp_path / "missing.env")
+    assert s.watch.watch_messages == 25
+    assert s.watch.graduation_normal_count == 20
+    assert s.warning.mode == "warn"
+    assert s.warning.delay_seconds == 90
+    assert s.warning.delivery == "channel"

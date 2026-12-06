@@ -52,6 +52,8 @@ def build_embed(
         title = "🚨 スパム検知（BAN実行）"
     elif action == "timeout":
         title = "🚨 スパム検知（タイムアウト実行）"
+    elif action == "warn":
+        title = "⚠️ スパム検知（警告送信）"
     embed = discord.Embed(title=title, color=color)
 
     if detection.source == "rule":
@@ -75,6 +77,8 @@ def build_embed(
         embed.set_footer(text="自動BANを実行しました。誤BANの場合は !unban <ユーザーID> で解除してください")
     elif action == "timeout":
         embed.set_footer(text="タイムアウトを実行しました。解除する場合は !untimeout <ユーザーID> を実行してください")
+    elif action == "warn":
+        embed.set_footer(text="警告を送信しました。待機後に再検知した場合はタイムアウトします")
     else:
         embed.set_footer(text="自動削除・BAN・タイムアウトは行っていません（検知と通知のみ）")
     return embed
