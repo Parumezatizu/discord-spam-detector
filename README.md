@@ -229,7 +229,7 @@ CI（`.github/workflows/ci.yml`）は Python 3.11/3.12 の単体テスト、ruff
 
 ## ライセンス
 
-MIT（[LICENSE](LICENSE) 参照）。ローカルモデル Laya multilingual は Apache-2.0 です。
+MIT（[LICENSE](LICENSE) 参照）。ローカルモデル Laya multilingual を含むサードパーティのライセンス・謝辞は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。
 Jev / SystemOne API の利用条件は OpenCode の規約に従ってください。
 
 ## 謝辞
